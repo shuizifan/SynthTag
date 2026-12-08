@@ -98,7 +98,7 @@ class PackagingTests(unittest.TestCase):
         self.assertTrue(marker.exists(), "PowerShell application did not start")
         digest = hashlib.sha256(payload).hexdigest()
         cache = local / f"SynthTag/Cache/{VERSION}-{digest}"
-        self.assertEqual(str(cache), marker.read_text())
+        self.assertTrue(os.path.samefile(cache, marker.read_text()))
         self.assertEqual(digest, (cache / "install.ver").read_text())
         self.assertFalse((logs / old_name).exists())
         self.assertTrue((logs / retained_name).exists())
