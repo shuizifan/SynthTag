@@ -201,7 +201,8 @@ jobs:
               gh release create $tag $exe --repo $repo --target $target --title "SynthTag $tag" --latest --notes "SHA-256: $expectedHash"
           }
 
-          for ($attempt = 0; $attempt -lt 6; $attempt++) {
+          # The anonymous latest-release response can be cached for 60 seconds.
+          for ($attempt = 0; $attempt -lt 18; $attempt++) {
               if ($attempt -gt 0) { Start-Sleep -Seconds 5 }
               try {
                   $published = Invoke-RestMethod -Uri "https://api.github.com/repos/$repo/releases/latest" -Headers $headers -TimeoutSec 10
