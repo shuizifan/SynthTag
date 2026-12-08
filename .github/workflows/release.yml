@@ -1,0 +1,180 @@
+name: Build and publish SynthTag
+
+on:
+  push:
+    tags: ['v*']
+  workflow_dispatch:
+    inputs:
+      publish:
+        description: Publish the verified executable to GitHub Releases
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: synthtag-release-${{ github.repository }}
+  cancel-in-progress: false
+
+jobs:
+  build:
+    runs-on: windows-2025
+    timeout-minutes: 20
+    outputs:
+      tag: ${{ steps.prepare.outputs.tag }}
+      repository: ${{ steps.prepare.outputs.repository }}
+      sha256: ${{ steps.package.outputs.sha256 }}
+    steps:
+      - uses: actions/checkout@08c6903cd8c0fde910a37f88322edcfb5dd907a8 # v5.0.0
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
+        with:
+          python-version: '3.12'
+
+      - name: Verify version and release channel
+        id: prepare
+        shell: pwsh
+        env:
+          CONFIGURED_REPOSITORY: ${{ vars.SYNTH_RELEASE_REPOSITORY }}
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+          PUBLISH_REQUESTED: ${{ inputs.publish }}
+        run: |
+          . ./updater.ps1
+          $version = (Get-Content -Raw -LiteralPath VERSION).Trim()
+          if ($version -cne (ConvertTo-SynthTagReleaseVersion $version).ToString()) {
+              throw 'VERSION must contain a numeric major.minor.patch version.'
+          }
+          $tag = "v$version"
+          if ($env:GITHUB_REF_TYPE -eq 'tag' -and $env:GITHUB_REF_NAME -cne $tag) {
+              throw "Tag $env:GITHUB_REF_NAME does not match VERSION ($version)."
+          }
+          if ($env:PUBLISH_REQUESTED -eq 'true' -and $env:GITHUB_REF_TYPE -eq 'branch' -and
+              $env:GITHUB_REF_NAME -cne $env:DEFAULT_BRANCH) {
+              throw 'Run a publishing workflow on the default branch or the matching version tag.'
+          }
+          $repo = Get-SynthTagReleaseRepository
+          if ($env:CONFIGURED_REPOSITORY -and $env:CONFIGURED_REPOSITORY -ine $repo) {
+              throw 'SYNTH_RELEASE_REPOSITORY must match the update channel in updater.ps1.'
+          }
+          "tag=$tag" >> $env:GITHUB_OUTPUT
+          "repository=$repo" >> $env:GITHUB_OUTPUT
+
+      - name: Build and test
+        shell: pwsh
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          python -m pip install --disable-pip-version-check --no-deps ziglang==0.15.2
+          $build = Join-Path $env:RUNNER_TEMP 'synthtag-build'
+          New-Item -ItemType Directory -Path $build | Out-Null
+          $resource = Join-Path $build 'app.res'
+          $launcher = Join-Path $build 'launcher.exe'
+          $launcherTest = Join-Path $build 'launcher_test.exe'
+          python -m ziglang rc build/app.rc $resource
+          python -m ziglang cc -target x86_64-windows-gnu -O2 -s '-Wl,--subsystem,windows' -o $launcher build/launcher.c $resource -lbcrypt
+          python -m ziglang cc -target x86_64-windows-gnu -O2 -DTEST_CLI '-Wl,--subsystem,console' -o $launcherTest build/launcher.c -lbcrypt
+          python build/test_launcher.py $launcherTest
+          python build/test_packaging.py $launcher
+          foreach ($suite in Get-ChildItem -LiteralPath tests -Filter '*.tests.ps1') {
+              powershell.exe -NoProfile -ExecutionPolicy Bypass -STA -File $suite.FullName
+          }
+
+      - name: Package and verify the release executable
+        id: package
+        shell: pwsh
+        env:
+          RELEASE_TAG: ${{ steps.prepare.outputs.tag }}
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          . ./updater.ps1
+          $launcher = Join-Path $env:RUNNER_TEMP 'synthtag-build/launcher.exe'
+          $exe = Join-Path $env:RUNNER_TEMP 'synthtag-build/SynthTag.exe'
+          python build/make_payload.py $launcher $exe .
+          $version = ConvertTo-SynthTagReleaseVersion $env:RELEASE_TAG
+          $sha256 = (Get-FileHash -LiteralPath $exe -Algorithm SHA256).Hash.ToLowerInvariant()
+          Assert-SynthTagUpdateFile $exe (Get-Item -LiteralPath $exe).Length $sha256 $version
+          if ([Diagnostics.FileVersionInfo]::GetVersionInfo($exe).ProductVersion -cne $version.ToString()) {
+              throw 'The executable Windows product version does not match VERSION.'
+          }
+          "sha256=$sha256" >> $env:GITHUB_OUTPUT
+          "SynthTag $env:RELEASE_TAG SHA-256: $sha256" >> $env:GITHUB_STEP_SUMMARY
+
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: SynthTag-Windows
+          path: ${{ runner.temp }}/synthtag-build/SynthTag.exe
+          if-no-files-found: error
+
+  publish:
+    if: github.event_name == 'push' || inputs.publish
+    needs: build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@634f93cb2916e3fdff6788551b99b062d0335ce0 # v5.0.0
+        with:
+          name: SynthTag-Windows
+          path: verified-release
+
+      - name: Publish the verified executable
+        shell: pwsh
+        env:
+          RELEASE_REPOSITORY: ${{ needs.build.outputs.repository }}
+          RELEASE_TAG: ${{ needs.build.outputs.tag }}
+          RELEASE_SHA256: ${{ needs.build.outputs.sha256 }}
+          SOURCE_TOKEN: ${{ github.token }}
+          CHANNEL_TOKEN: ${{ secrets.SYNTH_RELEASE_TOKEN }}
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          $repo = $env:RELEASE_REPOSITORY
+          $tag = $env:RELEASE_TAG
+          $expectedHash = $env:RELEASE_SHA256
+          $exe = (Get-Item -LiteralPath './verified-release/SynthTag.exe').FullName
+          if ((Get-FileHash -LiteralPath $exe -Algorithm SHA256).Hash -ine $expectedHash) {
+              throw 'The downloaded build artifact does not match the verified SHA-256.'
+          }
+          $version = [version]$tag.Substring(1)
+          $target = $env:GITHUB_SHA
+          if ($repo -ieq $env:GITHUB_REPOSITORY) {
+              $env:GH_TOKEN = $env:SOURCE_TOKEN
+          } else {
+              if (-not $env:CHANNEL_TOKEN) {
+                  throw 'Configure SYNTH_RELEASE_TOKEN with Contents write access to the public release repository.'
+              }
+              $env:GH_TOKEN = $env:CHANNEL_TOKEN
+          }
+          Remove-Item Env:SOURCE_TOKEN, Env:CHANNEL_TOKEN -ErrorAction SilentlyContinue
+          $repoInfo = gh repo view $repo --json visibility,defaultBranchRef | ConvertFrom-Json
+          if ($repoInfo.visibility -ne 'PUBLIC' -or -not $repoInfo.defaultBranchRef.name) {
+              throw 'The update channel must be a public GitHub repository with a default branch.'
+          }
+          if ($repo -ine $env:GITHUB_REPOSITORY) { $target = $repoInfo.defaultBranchRef.name }
+
+          $releases = gh release list --repo $repo --limit 100 --json tagName,isLatest | ConvertFrom-Json
+          if (@($releases | Where-Object tagName -ieq $tag).Count -gt 0) {
+              throw "Release $tag already exists. A published version must keep its original executable."
+          }
+          $latest = $releases | Where-Object isLatest | Select-Object -First 1
+          $latestVersion = $null
+          if ($latest -and [version]::TryParse($latest.tagName.TrimStart('v'), [ref]$latestVersion) -and $version -le $latestVersion) {
+              throw "Release $tag must be newer than $($latest.tagName)."
+          }
+          gh release create $tag $exe --repo $repo --target $target --title "SynthTag $tag" --latest --notes "SHA-256: $expectedHash"
+
+          $headers = @{ 'X-GitHub-Api-Version' = '2022-11-28'; 'Cache-Control' = 'no-cache' }
+          for ($attempt = 0; $attempt -lt 6; $attempt++) {
+              if ($attempt -gt 0) { Start-Sleep -Seconds 5 }
+              try {
+                  $published = Invoke-RestMethod -Uri "https://api.github.com/repos/$repo/releases/latest" -Headers $headers -TimeoutSec 10
+              } catch { continue }
+              $assets = @($published.assets | Where-Object name -ceq 'SynthTag.exe')
+              if ($published.tag_name -ceq $tag -and $assets.Count -eq 1 -and $assets[0].digest -ieq "sha256:$expectedHash") {
+                  Write-Output "Public release $tag verified."
+                  return
+              }
+          }
+          throw 'The public update feed did not return the expected release tag and SHA-256 after publishing.'
