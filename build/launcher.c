@@ -16,7 +16,7 @@
 #include <wchar.h>
 #include <errno.h>
 
-#define APP_VERSION_TEXT "1.4.5"
+#define APP_VERSION_TEXT "1.4.6"
 #define WIDE_TEXT_INNER(text) L##text
 #define WIDE_TEXT(text) WIDE_TEXT_INNER(text)
 #define APP_VERSION WIDE_TEXT(APP_VERSION_TEXT)
@@ -260,7 +260,7 @@ int WINAPI WinMain(HINSTANCE instance, HINSTANCE previous, LPSTR args, int show)
     Payload p;
     wchar_t *local = _wgetenv(L"LOCALAPPDATA");
     if (!local || !join(root, local, L"SynthTag") || !mkdir_tree(root)) {
-        MessageBoxW(NULL, L"无法创建本地应用目录，请检查 LOCALAPPDATA 与磁盘权限。", L"SynthTag（打AI标签）", MB_ICONERROR); return 1;
+        MessageBoxW(NULL, L"无法创建本地应用目录，请检查 LOCALAPPDATA 与磁盘权限。", L"SynthTag", MB_ICONERROR); return 1;
     }
     init_logs(root); log_message("INFO", "Launcher started", 0);
     DWORD length = GetModuleFileNameW(NULL, self, PATH_CAP);
@@ -294,6 +294,6 @@ error:
     log_message("ERROR", "Launcher failed", (unsigned long)rc);
     wchar_t message[256];
     swprintf(message, 256, L"程序启动失败（错误码 %d）。请检查磁盘空间和本地目录权限。\n日志位于 %%LOCALAPPDATA%%\\SynthTag\\Logs。", rc);
-    MessageBoxW(NULL, message, L"SynthTag（打AI标签）", MB_ICONERROR); return rc;
+    MessageBoxW(NULL, message, L"SynthTag", MB_ICONERROR); return rc;
 }
 #endif

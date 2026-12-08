@@ -712,7 +712,7 @@ function New-SynthTagWindow([string]$Version) {
     $form.SuspendLayout()
     $form.AutoScaleDimensions=[Drawing.SizeF]::new(96,96)
     $form.AutoScaleMode='Dpi'
-    $form.Text="SynthTag（打AI标签） v$Version"
+    $form.Text="SynthTag v$Version"
     $form.ClientSize=New-Object Drawing.Size(1060,730)
     $form.StartPosition='CenterScreen'; $form.AllowDrop=$true
     $form.BackColor=[Drawing.Color]::FromArgb(244,246,250)

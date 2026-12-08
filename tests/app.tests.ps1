@@ -84,8 +84,7 @@ try {
     . (Join-Path $PSScriptRoot '..\app.ps1') -NoUI
     $script:RuntimeRoot=Join-Path $fixtureRoot 'runtime'
     $expectedVersion=([IO.File]::ReadAllText((Join-Path $PSScriptRoot '..\VERSION'))).Trim()
-    Assert ($form.Text -match [regex]::Escape($expectedVersion)) 'Current software version is missing from window title.'
-    Assert ($form.Text -match 'SynthTag.*打AI标签') 'Software name is missing from window title.'
+    Assert ($form.Text -ceq "SynthTag v$expectedVersion") 'The window title must show SynthTag and the current version.'
     foreach ($controlName in @('Form','List','Add','Scan','Remove','Files','Folder','Paste','Clear','Settings','Export','Backup','Bar','Status','TaskCard','TaskState','DetailTitle','DetailBody','CopyDetails','EmptyPanel','TotalCount','PendingCount','TaggedCount','IssueCount','ProgressText')) {
         Assert ($null -ne $ui.$controlName) ('Main interface is missing '+$controlName+'.')
     }
