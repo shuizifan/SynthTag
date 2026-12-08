@@ -70,7 +70,10 @@ class PackagingTests(unittest.TestCase):
     def test_launcher_uses_local_versioned_cache_and_rotates_logs(self):
         # This script creates a marker and exits; it never opens the actual UI.
         (self.source / "app.ps1").write_text(
-            "[IO.File]::WriteAllText((Join-Path $env:LOCALAPPDATA 'started.txt'), $PSScriptRoot)\n",
+            "$marker = Join-Path $env:LOCALAPPDATA 'started.txt'\n"
+            "[IO.File]::WriteAllText(($marker + '.tmp'), "
+            "([string]$PID + [Environment]::NewLine + $PSScriptRoot))\n"
+            "[IO.File]::Move(($marker + '.tmp'), $marker)\n",
             encoding="ascii")
         payload, entries = packager.build_payload(self.source)
         self.assertEqual({"app.ps1", "runtime.ps1", "metadata.ps1", "fast-metadata.ps1", "updater.ps1", "ui.ps1", "thumbnail-worker.ps1", "VERSION", "SynthTag.ico", "exiftool_bin/exiftool.exe",
@@ -96,9 +99,20 @@ class PackagingTests(unittest.TestCase):
                 break
             time.sleep(0.1)
         self.assertTrue(marker.exists(), "PowerShell application did not start")
+        child_pid, script_root = marker.read_text(encoding="utf-8").splitlines()
+        # The launcher detaches PowerShell. The cache is its working directory
+        # and Windows won't remove that directory until the child has exited.
+        wait_for_child = (
+            f"$child = Get-Process -Id {int(child_pid)} -ErrorAction SilentlyContinue; "
+            "if ($child -and -not $child.WaitForExit(10000)) { exit 1 }; exit 0"
+        )
+        subprocess.run(
+            ["powershell.exe", "-NoProfile", "-NonInteractive", "-Command", wait_for_child],
+            timeout=15, check=True,
+        )
         digest = hashlib.sha256(payload).hexdigest()
         cache = local / f"SynthTag/Cache/{VERSION}-{digest}"
-        self.assertTrue(os.path.samefile(cache, marker.read_text()))
+        self.assertTrue(os.path.samefile(cache, script_root))
         self.assertEqual(digest, (cache / "install.ver").read_text())
         self.assertFalse((logs / old_name).exists())
         self.assertTrue((logs / retained_name).exists())
