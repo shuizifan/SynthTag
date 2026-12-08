@@ -963,13 +963,14 @@ function New-SettingsDialog {
     $view.DownloadUpdate.Add_Click({
         if ($script:DownloadedUpdate -and [IO.File]::Exists($script:DownloadedUpdate)) {
             try {
-                if ((Get-FileHash -LiteralPath $script:DownloadedUpdate -Algorithm SHA256).Hash -ne $script:UpdateOffer.Sha256) {
+                if ((Get-SafeFileHash $script:DownloadedUpdate) -ne $script:UpdateOffer.Sha256) {
                     $script:DownloadedUpdate = ''
                     $script:UpdateStatus = '已下载文件的校验值发生变化，请重新下载。'
                     Update-VersionControls
                     return
                 }
-                Start-Process -FilePath $script:DownloadedUpdate -ErrorAction Stop
+                $process = [Diagnostics.Process]::Start($script:DownloadedUpdate)
+                if ($process) { $process.Dispose() }
             } catch { $null = [Windows.Forms.MessageBox]::Show($_.Exception.Message,'无法打开新版','OK','Error') }
         } elseif ($script:UpdateOffer) {
             $script:DownloadedUpdate = ''
