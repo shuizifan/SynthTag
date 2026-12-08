@@ -54,7 +54,7 @@ SynthTag 是 Windows 上的图片和视频元数据标签工具。可一次检�
 
 软件启动后会在后台检查 [GitHub Releases](https://github.com/shuizifan/SynthTag/releases)，也可在「设置与诊断」点「检查更新」。发现新版后点「下载新版」，校验通过后可直接打开。更新包保存在 `%LOCALAPPDATA%\SynthTag\Updates`，文件名带版本号，方便找到并替换原有快捷方式。检查和下载使用公开渠道，无需 GitHub 账号。
 
-维护者可在 GitHub Actions 运行 `Build and publish SynthTag`。默认仅构建和验证，打开 `publish` 才发布。也可在版本提交上推送与 `VERSION` 对应的 `vX.Y.Z` 标签。客户端只展示带有 `SynthTag.exe` 和 SHA-256 摘要的较新正式版。
+维护者先在 Windows 运行回归测试并重新打包，将新版 `SynthTag.exe` 与源码一并提交，再在 GitHub Actions 运行 `Verify and publish SynthTag`。默认只验证，打开 `publish` 才发布。也可在版本提交上推送与 `VERSION` 对应的 `vX.Y.Z` 标签。客户端只展示带有 `SynthTag.exe` 和 SHA-256 摘要的较新正式版。
 
 ## 日志与诊断包
 

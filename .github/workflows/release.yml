@@ -1,4 +1,4 @@
-name: Build and publish SynthTag
+name: Verify and publish SynthTag
 
 on:
   push:
@@ -30,10 +30,6 @@ jobs:
         with:
           persist-credentials: false
 
-      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
-        with:
-          python-version: '3.12'
-
       - name: Verify version and release channel
         id: prepare
         shell: pwsh
@@ -62,49 +58,63 @@ jobs:
           "tag=$tag" >> $env:GITHUB_OUTPUT
           "repository=$repo" >> $env:GITHUB_OUTPUT
 
-      - name: Build and test
+      - name: Run file and updater regressions
         shell: pwsh
+        timeout-minutes: 5
+        env:
+          LC_ALL: C
         run: |
           $PSNativeCommandUseErrorActionPreference = $true
-          python -m pip install --disable-pip-version-check --no-deps ziglang==0.15.2
-          $build = Join-Path $env:RUNNER_TEMP 'synthtag-build'
-          New-Item -ItemType Directory -Path $build | Out-Null
-          $resource = Join-Path $build 'app.res'
-          $launcher = Join-Path $build 'launcher.exe'
-          $launcherTest = Join-Path $build 'launcher_test.exe'
-          python -m ziglang rc build/app.rc $resource
-          python -m ziglang cc -target x86_64-windows-gnu -O2 -s '-Wl,--subsystem,windows' -o $launcher build/launcher.c $resource -lbcrypt
-          python -m ziglang cc -target x86_64-windows-gnu -O2 -DTEST_CLI '-Wl,--subsystem,console' -o $launcherTest build/launcher.c -lbcrypt
-          python build/test_launcher.py $launcherTest
-          python build/test_packaging.py $launcher
-          foreach ($suite in Get-ChildItem -LiteralPath tests -Filter '*.tests.ps1') {
-              powershell.exe -NoProfile -ExecutionPolicy Bypass -STA -File $suite.FullName
+          $env:TEMP = $env:RUNNER_TEMP
+          $env:TMP = $env:RUNNER_TEMP
+          foreach ($suite in 'fast-metadata', 'metadata', 'runtime', 'updater') {
+              powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -STA -File "tests/$suite.tests.ps1"
           }
 
-      - name: Package and verify the release executable
+      - name: Verify the checked-in executable
         id: package
         shell: pwsh
         env:
           RELEASE_TAG: ${{ steps.prepare.outputs.tag }}
         run: |
-          $PSNativeCommandUseErrorActionPreference = $true
           . ./updater.ps1
-          $launcher = Join-Path $env:RUNNER_TEMP 'synthtag-build/launcher.exe'
-          $exe = Join-Path $env:RUNNER_TEMP 'synthtag-build/SynthTag.exe'
-          python build/make_payload.py $launcher $exe .
+          $exe = (Get-Item -LiteralPath SynthTag.exe).FullName
           $version = ConvertTo-SynthTagReleaseVersion $env:RELEASE_TAG
           $sha256 = (Get-FileHash -LiteralPath $exe -Algorithm SHA256).Hash.ToLowerInvariant()
           Assert-SynthTagUpdateFile $exe (Get-Item -LiteralPath $exe).Length $sha256 $version
           if ([Diagnostics.FileVersionInfo]::GetVersionInfo($exe).ProductVersion -cne $version.ToString()) {
-              throw 'The executable Windows product version does not match VERSION.'
+              throw 'The executable Windows product version does not match VERSION. Rebuild SynthTag.exe before publishing.'
           }
+
+          $required = @('app.ps1', 'metadata.ps1', 'fast-metadata.ps1', 'updater.ps1', 'runtime.ps1', 'ui.ps1', 'thumbnail-worker.ps1', 'VERSION')
+          $seen = [Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
+          $stream = [IO.File]::OpenRead($exe)
+          $reader = [IO.BinaryReader]::new($stream)
+          try {
+              $end = $stream.Length - 16
+              $stream.Position = $stream.Length - 8
+              $stream.Position = $reader.ReadInt64()
+              while ($stream.Position -lt $end) {
+                  $name = [Text.Encoding]::UTF8.GetString($reader.ReadBytes($reader.ReadUInt32()))
+                  $size = $reader.ReadInt64()
+                  if ($name -in $required) {
+                      $source = (Get-Content -LiteralPath $name -Raw).Replace("`r`n", "`n")
+                      $packed = [Text.Encoding]::UTF8.GetString($reader.ReadBytes([int]$size)).TrimStart([char]0xfeff).Replace("`r`n", "`n")
+                      if ($source -cne $packed -or -not $seen.Add($name)) {
+                          throw "Embedded $name differs from the source. Rebuild SynthTag.exe before publishing."
+                      }
+                  } else { $stream.Position += $size }
+              }
+          } finally { $reader.Dispose() }
+          if ($seen.Count -ne $required.Count) { throw 'An application component is missing from SynthTag.exe.' }
+
           "sha256=$sha256" >> $env:GITHUB_OUTPUT
           "SynthTag $env:RELEASE_TAG SHA-256: $sha256" >> $env:GITHUB_STEP_SUMMARY
 
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: SynthTag-Windows
-          path: ${{ runner.temp }}/synthtag-build/SynthTag.exe
+          path: SynthTag.exe
           if-no-files-found: error
 
   publish:
@@ -154,18 +164,25 @@ jobs:
           }
           if ($repo -ine $env:GITHUB_REPOSITORY) { $target = $repoInfo.defaultBranchRef.name }
 
+          $headers = @{ 'X-GitHub-Api-Version' = '2022-11-28'; 'Cache-Control' = 'no-cache' }
           $releases = gh release list --repo $repo --limit 100 --json tagName,isLatest | ConvertFrom-Json
           if (@($releases | Where-Object tagName -ieq $tag).Count -gt 0) {
-              throw "Release $tag already exists. A published version must keep its original executable."
+              $existing = Invoke-RestMethod -Uri "https://api.github.com/repos/$repo/releases/tags/$tag" -Headers $headers
+              $existingExe = @($existing.assets | Where-Object name -ceq 'SynthTag.exe')
+              if ($existing.draft -or $existing.prerelease -or $existingExe.Count -ne 1 -or
+                  $existingExe[0].digest -ine "sha256:$expectedHash") {
+                  throw "Release $tag already exists with a different executable. Increase VERSION before publishing."
+              }
+              Write-Output "Release $tag already has the verified executable."
+          } else {
+              $latest = $releases | Where-Object isLatest | Select-Object -First 1
+              $latestVersion = $null
+              if ($latest -and [version]::TryParse($latest.tagName.TrimStart('v'), [ref]$latestVersion) -and $version -le $latestVersion) {
+                  throw "Release $tag must be newer than $($latest.tagName)."
+              }
+              gh release create $tag $exe --repo $repo --target $target --title "SynthTag $tag" --latest --notes "SHA-256: $expectedHash"
           }
-          $latest = $releases | Where-Object isLatest | Select-Object -First 1
-          $latestVersion = $null
-          if ($latest -and [version]::TryParse($latest.tagName.TrimStart('v'), [ref]$latestVersion) -and $version -le $latestVersion) {
-              throw "Release $tag must be newer than $($latest.tagName)."
-          }
-          gh release create $tag $exe --repo $repo --target $target --title "SynthTag $tag" --latest --notes "SHA-256: $expectedHash"
 
-          $headers = @{ 'X-GitHub-Api-Version' = '2022-11-28'; 'Cache-Control' = 'no-cache' }
           for ($attempt = 0; $attempt -lt 6; $attempt++) {
               if ($attempt -gt 0) { Start-Sleep -Seconds 5 }
               try {
