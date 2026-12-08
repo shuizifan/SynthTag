@@ -521,6 +521,78 @@ try {
         Assert-True ($result.Error -like '*释放独占句柄后*') 'Reports changed content after closing the previously exclusive handle.'
         $null = Read-RecoveryJournal $result $path $before
     }
+    Run-Case 'Shared snapshots are checked in batches and still validate PNG CRC' {
+        $seed = New-TestImage '检查批次种子.png'
+        $files = @(foreach ($index in 1..34) {
+            $file = Join-Path $testRoot ('检查批次-{0}.png' -f $index)
+            [IO.File]::Copy($seed, $file)
+            $file
+        })
+        $damaged = $files[7]
+        $bytes = [IO.File]::ReadAllBytes($damaged)
+        $bytes[$bytes.Length - 1] = $bytes[$bytes.Length - 1] -bxor 1
+        [IO.File]::WriteAllBytes($damaged, $bytes)
+        $tagSeed = Invoke-ExifTool -ExifArgs @('-overwrite_original', "-XMP-dc:Subject=$TAG") -Files @($files[0])
+        Assert-True ($tagSeed.ExitCode -eq 0) 'Test file contains a known label.'
+        $before = File-Hash $files[0]
+        $invoke = ${function:Invoke-ExifTool}
+        $batchSizes = New-Object Collections.Generic.List[int]
+        $reportedSizes = New-Object Collections.Generic.List[int]
+        $script:ForceStorageCategory = 'NetworkShare'
+        try {
+            function Invoke-ExifTool([string[]]$ExifArgs, [string[]]$Files) {
+                $batchSizes.Add($Files.Count)
+                Assert-True (-not @($Files | Where-Object { $_ -notmatch 'ScanTemp' }).Count) 'Reads only the local snapshots.'
+                & $invoke $ExifArgs $Files
+            }
+            $map = Get-Subjects -Files $files -OnBatchComplete {
+                param($batch, $subjects)
+                $reportedSizes.Add($batch.Count)
+                Assert-True ($subjects.ContainsKey((Get-NormalizedPathKey $batch[0]))) 'The batch callback sees the processed result.'
+            }
+            Assert-True (($batchSizes -join ',') -eq '32,2') 'Uses two ExifTool invocations for 34 shared files.'
+            Assert-True (($reportedSizes -join ',') -eq '32,2') 'Reports only completed batches in order.'
+            Assert-True ((Get-FileState $map[(Get-NormalizedPathKey $files[0])]) -eq 'tagged' -and
+                (Get-FileState $map[(Get-NormalizedPathKey $files[1])]) -eq 'untagged') 'Snapshot subjects are mapped back to the right source.'
+            Assert-True ($map.Count -eq 33 -and -not $map.ContainsKey((Get-NormalizedPathKey $damaged))) 'Damaged PNG is excluded.'
+            Assert-True ($script:LastFileErrors[(Get-NormalizedPathKey $damaged)] -match 'CRC') 'PNG CRC validation still runs on the snapshot.'
+            Assert-True ((File-Hash $files[0]) -eq $before) 'Inspection leaves the source unchanged.'
+        } finally {
+            ${function:Invoke-ExifTool} = $invoke
+            $script:ForceStorageCategory = ''
+        }
+    }
+    Run-Case 'An incomplete shared batch retries only unresolved local snapshots' {
+        $first = New-TestImage '恢复批次一.jpg' 'jpeg'
+        $second = New-TestImage '恢复批次二.jpg' 'jpeg'
+        $third = New-TestImage '恢复批次三.jpg' 'jpeg'
+        $invoke = ${function:Invoke-ExifTool}
+        $copy = ${function:Copy-ToLocalSnapshot}
+        $batchSizes = New-Object Collections.Generic.List[int]
+        $copies = New-Object Collections.Generic.List[string]
+        $script:ForceStorageCategory = 'NetworkShare'
+        try {
+            function Copy-ToLocalSnapshot([string]$SourceFile, [string]$LocalDestination) {
+                $copies.Add($SourceFile)
+                & $copy $SourceFile $LocalDestination
+            }
+            function Invoke-ExifTool([string[]]$ExifArgs, [string[]]$Files) {
+                $batchSizes.Add($Files.Count)
+                if ($Files.Count -gt 1) { return (& $invoke $ExifArgs @($Files[0],$Files[2])) }
+                & $invoke $ExifArgs $Files
+            }
+            $map = Get-Subjects -Files @($first,$second,$third)
+            Assert-True ($map.Count -eq 3) 'The missing member is recovered without losing the successful entries.'
+            Assert-True (($batchSizes -join ',') -eq '3,1') 'Only the unresolved member needs a standalone ExifTool run.'
+            Assert-True ($copies.Count -eq 3 -and @($copies | Where-Object { $_ -eq $second }).Count -eq 1) 'Retries read the existing local snapshot.'
+            $scanRoot = Join-Path (Get-SynthTagAppRoot) 'ScanTemp'
+            Assert-True ((@(Get-ChildItem -LiteralPath $scanRoot -Force)).Count -eq 0) 'The completed scan leaves no temporary snapshots.'
+        } finally {
+            ${function:Invoke-ExifTool} = $invoke
+            ${function:Copy-ToLocalSnapshot} = $copy
+            $script:ForceStorageCategory = ''
+        }
+    }
     Run-Case 'Large mounted inputs are always inspected via isolated snapshot' {
         $path = Join-Path $testRoot '大文件.mp4'
         $stream = [IO.File]::OpenWrite($path)

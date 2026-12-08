@@ -295,6 +295,30 @@ function Refresh-FileList {
     finally { $list.ResumeThumbnailLoading() }
 }
 
+function Get-CheckedFileStates([string[]]$Files) {
+    $states = @{}
+    $bar.Value = 0
+    $bar.Maximum = [Math]::Max($Files.Count, 1)
+    $ui.ProgressText.Text = "检查中 0 / $($Files.Count)"
+    [Windows.Forms.Application]::DoEvents()
+    $null = Get-Subjects -Files $Files -OnBatchComplete {
+        param($batch, $subjects)
+        $list.BeginUpdate()
+        try {
+            foreach ($file in $batch) {
+                $key = Get-NormalizedPathKey $file
+                $state = Get-FileState $subjects[$key]
+                $states[$file] = $state
+                Set-ItemStatus $file $state
+            }
+        } finally { $list.EndUpdate() }
+        $bar.Value = [Math]::Min($bar.Value + $batch.Count, $bar.Maximum)
+        $ui.ProgressText.Text = "检查中 $($bar.Value) / $($bar.Maximum)"
+        [Windows.Forms.Application]::DoEvents()
+    }
+    return $states
+}
+
 function Update-TagStatus([string[]]$files) {
     # 只读不改: 标出 已打标签 / 未打标签 / 重复 / 文件检查异常
     if ($script:Busy -or $files.Count -eq 0) { return }
@@ -305,18 +329,8 @@ function Update-TagStatus([string[]]$files) {
         if (-not $pausedByUs) { $lblStatus.Text='缩略图读取尚未停止，请稍后重试。'; return }
     }
     $script:Busy = $true; Set-Buttons $false
-    $bar.Value=0; $bar.Maximum=[Math]::Max($files.Count,1); $ui.ProgressText.Text='检查中…'
     try {
-        $subjMap = Get-Subjects $files
-        $list.BeginUpdate()
-        foreach ($f in $files) {
-            $key = Get-NormalizedPathKey $f
-            $subj = $null
-            if ($subjMap.ContainsKey($key)) { $subj = $subjMap[$key] }
-            Set-ItemStatus $f (Get-FileState $subj)
-            $bar.Value=[Math]::Min($bar.Value+1,$bar.Maximum)
-        }
-        $list.EndUpdate()
+        $null = Get-CheckedFileStates $files
     } catch {
         Write-AppLog -Level ERROR -Message 'Tag status check failed' -Data $_
         $lblStatus.Text = "标签状态检查失败: $($_.Exception.Message)"
@@ -731,18 +745,15 @@ function Run-Action([string]$action) {
 
     try {
         if ($action -eq 'scan') { $list.ClearThumbnails() }
-        $states = @{}
-        $subjMap = Get-Subjects $files
-        foreach ($f in $files) {
-            $k = Get-NormalizedPathKey $f
-            $subj = $null
-            if ($subjMap.ContainsKey($k)) { $subj = $subjMap[$k] }
-            $states[$f] = Get-FileState $subj
+        $states = Get-CheckedFileStates $files
+        if ($action -ne 'scan') {
+            $bar.Value = 0
+            $lblStatus.Text = '检查完成，正在处理标签…'
         }
 
         if ($action -eq 'scan') {
             $c = @{ tagged=0; untagged=0; duplicate=0; unreadable=0 }
-            foreach ($f in $files) { $c[$states[$f]]++; Set-ItemStatus $f $states[$f] }
+            foreach ($f in $files) { $c[$states[$f]]++ }
             $bar.Value = $bar.Maximum
             $lblStatus.Text = "体检完成 — 已打标签 $($c.tagged)，未打标签 $($c.untagged)，重复 $($c.duplicate)，文件检查异常 $($c.unreadable)。可点「开始添加标签」补齐/去重，或导出问题清单。"
         }

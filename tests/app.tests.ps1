@@ -233,6 +233,27 @@ try {
     }
     $ui.Clear.PerformClick()
     [Windows.Forms.Application]::DoEvents()
+    $progressValues = New-Object Collections.Generic.List[int]
+    $progressHandler = [EventHandler]{
+        if ($bar.Value -gt 0) { $progressValues.Add($bar.Value) }
+    }
+    $batchFiles = @(foreach ($i in 1..34) {
+        $file = Join-Path $fixtureRoot ('progress-{0}.png' -f $i)
+        [IO.File]::Copy($srcUntagged, $file)
+        $file
+    })
+    $bar.Add_ValueChanged($progressHandler)
+    $script:ForceStorageCategory = 'NetworkShare'
+    try {
+        Add-Paths $batchFiles
+        Assert (($progressValues -join ',') -eq '32,34') 'The real progress control advances once per completed scan batch.'
+        Assert-CountChip $ui.TaggedCount 34 'Tag states are displayed after batched import.'
+    } finally {
+        $script:ForceStorageCategory = ''
+        $bar.Remove_ValueChanged($progressHandler)
+    }
+    $ui.Clear.PerformClick()
+    [Windows.Forms.Application]::DoEvents()
     if ($RenderDirectory) {
         $render=New-Object Drawing.Bitmap($form.Width,$form.Height)
         try { $form.DrawToBitmap($render,(New-Object Drawing.Rectangle(0,0,$form.Width,$form.Height))); $render.Save((Join-Path $RenderDirectory 'empty.png'),[Drawing.Imaging.ImageFormat]::Png) }

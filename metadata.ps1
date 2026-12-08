@@ -476,99 +476,122 @@ function Process-ExifSubjectItems($Items, [hashtable]$PathMap, [hashtable]$Subje
     }
 }
 
-function Read-SubjectsFromSnapshot([string]$File, [string]$Snapshot, [string[]]$ExifArgs, [hashtable]$SubjectMap) {
-    $key = Get-NormalizedPathKey $File
-    try {
-        Copy-ToLocalSnapshot -SourceFile $File -LocalDestination $Snapshot
-        $pathMap = @{ (Get-NormalizedPathKey $Snapshot) = $File }
-        $result = Invoke-ExifTool $ExifArgs @($Snapshot)
-        if ($result.StdOut) {
-            $items = ConvertFrom-Json -InputObject $result.StdOut -ErrorAction Stop
-            Process-ExifSubjectItems -Items $items -PathMap $pathMap -SubjectMap $SubjectMap
-        }
-        if (-not $SubjectMap.ContainsKey($key) -and -not $script:LastFileErrors.ContainsKey($key)) {
-            throw ('ExifTool 未返回该文件的有效信息。' + $result.StdErr)
-        }
-    } catch {
-        $script:LastFileErrors[$key] = $_.Exception.Message
-        Write-AppLog -Level ERROR -Message 'Snapshot metadata read failed' -Data @{ file = $File; error = $_ }
-    } finally {
-        try { [SynthTag.SafeIo]::DeleteIfExists($Snapshot) }
-        catch { Write-AppLog -Level WARNING -Message 'Scan snapshot cleanup failed' -Data @{ file = $Snapshot; error = $_ } }
+function Read-SubjectMetadata([string[]]$Targets, [string[]]$ExifArgs, [hashtable]$PathMap, [hashtable]$SubjectMap) {
+    $result = Invoke-ExifTool $ExifArgs $Targets
+    if (-not [string]::IsNullOrWhiteSpace($result.StdOut)) {
+        $items = ConvertFrom-Json -InputObject $result.StdOut -ErrorAction Stop
+        Process-ExifSubjectItems -Items $items -PathMap $PathMap -SubjectMap $SubjectMap
     }
+    return $result.StdErr
 }
 
-function Get-Subjects([string[]]$Files) {
+function Get-Subjects([string[]]$Files, [scriptblock]$OnBatchComplete) {
     $map = @{}
     $exifInspectArgs = @('-j', '-G4', '-a', '-validate', '-FileType', '-Error', '-Warning', '-XMP-dc:Subject', '-api', 'largefilesupport=1')
-    for ($i = 0; $i -lt $Files.Count; $i += 100) {
-        $slice = @($Files[$i..([Math]::Min($i + 100, $Files.Count) - 1)])
-        $scanTemp = $null
+    $maxFiles = 100
+    $maxSnapshots = 32
+    $maxSnapshotBytes = 256MB
+    $index = 0
+    while ($index -lt $Files.Count) {
+        $batch = New-Object Collections.Generic.List[string]
         $inspectTargets = New-Object Collections.Generic.List[string]
         $pathMap = @{}
+        $snapshots = @{}
+        $snapshotCount = 0
+        $stagedBytes = 0L
+        $scanTemp = $null
         try {
-            $idx = 0
-            foreach ($rawFile in $slice) {
-                $normFile = Format-NormalizedPath $rawFile
-                $key = Get-NormalizedPathKey $normFile
+            while ($index -lt $Files.Count -and $batch.Count -lt $maxFiles -and
+                   $snapshotCount -lt $maxSnapshots -and $stagedBytes -lt $maxSnapshotBytes) {
+                $file = Format-NormalizedPath $Files[$index]
+                $key = Get-NormalizedPathKey $file
+                $needsSnapshot = (Get-TargetStorageInfo $file).category -ne 'LocalDisk' -or $file.Length -ge 245
+                if ($needsSnapshot) {
+                    # Files at or above the byte limit, or whose size cannot be probed, get their own batch.
+                    try { $length = [IO.FileInfo]::new([SynthTag.SafeIo]::ToExtendedPath($file)).Length }
+                    catch { $length = $maxSnapshotBytes }
+                    if ($batch.Count -gt 0 -and ($length -ge $maxSnapshotBytes -or
+                        $stagedBytes + $length -gt $maxSnapshotBytes)) { break }
+                }
+
+                $batch.Add($file)
+                $index++
                 $script:LastFileErrors.Remove($key)
                 $script:LastFileWarnings.Remove($key)
-                $needsLocalStage = (Get-TargetStorageInfo $normFile).category -ne 'LocalDisk' -or $normFile.Length -ge 245
-                if ($needsLocalStage) {
+                $target = $file
+                if ($needsSnapshot) {
+                    $snapshotCount++
+                    $snapshot = $null
                     try {
                         if (-not $scanTemp) {
                             $scanTemp = Join-Path (Join-Path (Get-SynthTagAppRoot) 'ScanTemp') ([guid]::NewGuid().ToString('N'))
-                            $null = [IO.Directory]::CreateDirectory($scanTemp)
                         }
-                        $idx++
-                        $localCopy = Join-Path $scanTemp ($idx.ToString('0000') + [IO.Path]::GetExtension($normFile))
-                        # Scan and release each snapshot in turn, including large videos.
-                        Read-SubjectsFromSnapshot -File $normFile -Snapshot $localCopy -ExifArgs $exifInspectArgs -SubjectMap $map
+                        $null = [IO.Directory]::CreateDirectory($scanTemp)
+                        $snapshot = Join-Path $scanTemp ([string]$index + [IO.Path]::GetExtension($file))
+                        Copy-ToLocalSnapshot -SourceFile $file -LocalDestination $snapshot
+                        $stagedBytes += [IO.FileInfo]::new($snapshot).Length
+                        $snapshots[$key] = $snapshot
+                        $target = $snapshot
                     } catch {
                         $script:LastFileErrors[$key] = $_.Exception.Message
-                        Write-AppLog -Level ERROR -Message 'Scan snapshot setup failed' -Data @{ file = $normFile; error = $_ }
+                        Write-AppLog -Level ERROR -Message 'Could not prepare scan snapshot' -Data @{ file = $file; error = $_ }
+                        if ($snapshot) {
+                            try { [SynthTag.SafeIo]::DeleteIfExists($snapshot) }
+                            catch { Write-AppLog -Level WARNING -Message 'Scan snapshot cleanup failed' -Data @{ file = $snapshot; error = $_ } }
+                        }
                     }
-                    continue
                 }
-                $pathMap[$key] = $normFile
-                $inspectTargets.Add($normFile)
+                if (-not $script:LastFileErrors.ContainsKey($key)) {
+                    $pathMap[(Get-NormalizedPathKey $target)] = $file
+                    $inspectTargets.Add($target)
+                }
+                if ($needsSnapshot -and $length -ge $maxSnapshotBytes) { break }
             }
 
             if ($inspectTargets.Count -gt 0) {
-                try {
-                    $result = Invoke-ExifTool $exifInspectArgs ($inspectTargets.ToArray())
-                    if ($result.StdOut -and $result.StdOut.Trim()) {
-                        $items = ConvertFrom-Json -InputObject $result.StdOut -ErrorAction Stop
-                        Process-ExifSubjectItems -Items $items -PathMap $pathMap -SubjectMap $map
-                    }
-                } catch {
-                    Write-AppLog -Level WARNING -Message 'Batch metadata read failed; falling back to per-file isolation' -Data @{ count = $inspectTargets.Count; error = $_ }
+                try { $null = Read-SubjectMetadata ($inspectTargets.ToArray()) $exifInspectArgs $pathMap $map }
+                catch {
+                    Write-AppLog -Level WARNING -Message 'Batch metadata read failed; retrying unresolved files' -Data @{ count = $inspectTargets.Count; error = $_ }
                 }
             }
 
-            # Per-file local-snapshot fallback for any unresolved item so one locked or slow file never poisons neighbors.
-            foreach ($rawFile in $slice) {
-                $normFile = Format-NormalizedPath $rawFile
-                $key = Get-NormalizedPathKey $normFile
+            foreach ($file in $batch) {
+                $key = Get-NormalizedPathKey $file
                 if ($map.ContainsKey($key) -or $script:LastFileErrors.ContainsKey($key)) { continue }
+                $retryCopy = $null
                 try {
-                    if (-not $scanTemp) {
-                        $scanTemp = Join-Path (Join-Path (Get-SynthTagAppRoot) 'ScanTemp') ([guid]::NewGuid().ToString('N'))
+                    $target = $snapshots[$key]
+                    if (-not $target) {
+                        if (-not $scanTemp) {
+                            $scanTemp = Join-Path (Join-Path (Get-SynthTagAppRoot) 'ScanTemp') ([guid]::NewGuid().ToString('N'))
+                        }
                         $null = [IO.Directory]::CreateDirectory($scanTemp)
+                        $retryCopy = Join-Path $scanTemp ('retry-' + [guid]::NewGuid().ToString('N') + [IO.Path]::GetExtension($file))
+                        Copy-ToLocalSnapshot -SourceFile $file -LocalDestination $retryCopy
+                        $target = $retryCopy
                     }
-                    $idx++
-                    $fallbackCopy = Join-Path $scanTemp ('retry-' + $idx.ToString('0000') + [IO.Path]::GetExtension($normFile))
-                    Read-SubjectsFromSnapshot -File $normFile -Snapshot $fallbackCopy -ExifArgs $exifInspectArgs -SubjectMap $map
+                    $targetMap = @{ (Get-NormalizedPathKey $target) = $file }
+                    $stderr = Read-SubjectMetadata @($target) $exifInspectArgs $targetMap $map
+                    if (-not $map.ContainsKey($key) -and -not $script:LastFileErrors.ContainsKey($key)) {
+                        throw ('ExifTool 未返回该文件的有效信息。' + $stderr)
+                    }
                 } catch {
                     $script:LastFileErrors[$key] = $_.Exception.Message
-                    Write-AppLog -Level ERROR -Message 'Isolated file metadata read failed' -Data @{ file = $normFile; error = $_ }
+                    Write-AppLog -Level ERROR -Message 'Isolated file metadata read failed' -Data @{ file = $file; error = $_ }
+                } finally {
+                    if ($retryCopy) {
+                        try { [SynthTag.SafeIo]::DeleteIfExists($retryCopy) }
+                        catch { Write-AppLog -Level WARNING -Message 'Scan snapshot cleanup failed' -Data @{ file = $retryCopy; error = $_ } }
+                    }
                 }
             }
         } finally {
             if ($scanTemp -and [IO.Directory]::Exists($scanTemp)) {
-                try { [IO.Directory]::Delete($scanTemp, $true) } catch { }
+                try { [IO.Directory]::Delete($scanTemp, $true) }
+                catch { Write-AppLog -Level WARNING -Message 'Scan snapshot directory cleanup failed' -Data @{ directory = $scanTemp; error = $_ } }
             }
         }
+        if ($OnBatchComplete) { $null = & $OnBatchComplete ($batch.ToArray()) $map }
     }
     return $map
 }
