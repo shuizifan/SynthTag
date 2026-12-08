@@ -6,7 +6,11 @@ param(
 
 $ErrorActionPreference = 'Stop'
 $source = Split-Path -Parent $PSScriptRoot
-$python = (Get-Command python -CommandType Application).Source
+$pythonCommand = Get-Command python -CommandType Application -ErrorAction SilentlyContinue |
+    Where-Object { $_.Source -notlike '*\Microsoft\WindowsApps\*' } |
+    Select-Object -First 1
+if (-not $pythonCommand) { throw 'Python 3 is required. Install it and add it to PATH.' }
+$python = $pythonCommand.Source
 if (-not $OutputPath) { $OutputPath = Join-Path $source 'SynthTag.exe' }
 if (-not [IO.Path]::IsPathRooted($OutputPath)) { $OutputPath = Join-Path (Get-Location).ProviderPath $OutputPath }
 $OutputPath = [IO.Path]::GetFullPath($OutputPath)
@@ -14,7 +18,7 @@ $null = [IO.Directory]::CreateDirectory([IO.Path]::GetDirectoryName($OutputPath)
 
 $zigArgs = @()
 if (-not $ZigPath) {
-    $zig = Get-Command zig -CommandType Application -ErrorAction SilentlyContinue
+    $zig = Get-Command zig -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
     if ($zig) { $ZigPath = $zig.Source }
     else { $ZigPath = $python; $zigArgs = @('-m', 'ziglang') }
 }
