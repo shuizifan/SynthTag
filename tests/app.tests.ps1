@@ -18,6 +18,56 @@ function New-FixtureImage([string]$Name) {
 function Assert-CountChip($Control,[int]$Expected,[string]$Message) {
     Assert ($Control.Text -match ('(^|\D)'+$Expected+'(\D|$)')) ($Message+' Actual: '+$Control.Text)
 }
+function Assert-MainLayout($View) {
+    $windowBounds = $View.Form.RectangleToScreen($View.Form.ClientRectangle)
+    foreach ($control in @($View.Files,$View.Folder,$View.Paste,$View.Clear,$View.Settings,$View.Backup,
+                          $View.Scan,$View.Remove,$View.Export,$View.Add,$View.TaskState,$View.Status,$View.CopyDetails)) {
+        $bounds = $control.RectangleToScreen($control.ClientRectangle)
+        Assert ($windowBounds.Contains($bounds) -and $control.Width -gt 0 -and $control.Height -gt 0) ('Control is clipped after resizing: '+$control.Text)
+    }
+    $actions = @($View.Backup,$View.Scan,$View.Remove,$View.Export,$View.Add)
+    for ($i=1; $i -lt $actions.Count; $i++) {
+        $previous = $actions[$i-1].RectangleToScreen($actions[$i-1].ClientRectangle)
+        $current = $actions[$i].RectangleToScreen($actions[$i].ClientRectangle)
+        Assert ($previous.Right -le $current.Left) 'Action controls overlap after resizing.'
+    }
+    $pasteBounds = $View.Paste.RectangleToScreen($View.Paste.ClientRectangle)
+    $clearBounds = $View.Clear.RectangleToScreen($View.Clear.ClientRectangle)
+    Assert ($pasteBounds.Right -le $clearBounds.Left) 'Import and clear buttons overlap after resizing.'
+    if ($View.ShortcutHint.Visible) {
+        $lastChip = $View.IssueCount.RectangleToScreen($View.IssueCount.ClientRectangle)
+        $hint = $View.ShortcutHint.RectangleToScreen($View.ShortcutHint.ClientRectangle)
+        Assert ($lastChip.Right -le $hint.Left -and $hint.Width -ge $View.ShortcutHint.PreferredWidth) 'Shortcut text overlaps or is clipped.'
+    }
+}
+function Assert-ScaledMainLayout([float]$Factor,[string]$Version) {
+    $scaled = New-SynthTagWindow $Version
+    $window = $scaled.Form
+    try {
+        $window.StartPosition='Manual'
+        $window.ShowInTaskbar=$false
+        $window.Location=[Drawing.Point]::new(-5000,-5000)
+        $window.Show()
+        $minimum = $window.MinimumSize
+        $clearWidth = $scaled.Clear.Width
+        $window.MinimumSize=[Drawing.Size]::Empty
+        $window.SuspendLayout()
+        $designDpi=[float]($window.CurrentAutoScaleDimensions.Width / $Factor)
+        $window.AutoScaleDimensions=[Drawing.SizeF]::new($designDpi,$designDpi)
+        $window.PerformAutoScale()
+        $controls = @(Get-ControlTree $window | Where-Object { $_ -is [Windows.Forms.Label] -or $_ -is [Windows.Forms.Button] -or $_ -is [Windows.Forms.CheckBox] })
+        foreach ($control in $controls) {
+            $font=$control.Font
+            $control.Font=[Drawing.Font]::new($font.FontFamily,($font.Size*$Factor),$font.Style)
+        }
+        $window.ResumeLayout($true)
+        Assert ([Math]::Abs($scaled.Clear.Width - $clearWidth*$Factor) -le 2) 'Simulated DPI did not scale controls by the requested factor.'
+        $window.MinimumSize=[Drawing.Size]::new([int][Math]::Round($minimum.Width*$Factor),[int][Math]::Round($minimum.Height*$Factor))
+        $window.Size=$window.MinimumSize
+        $window.PerformLayout()
+        Assert-MainLayout $scaled
+    } finally { $window.Dispose() }
+}
 function Wait-UpdateUi([scriptblock]$Condition,[string]$Message) {
     $elapsed = [Diagnostics.Stopwatch]::StartNew()
     while (-not (& $Condition)) {
@@ -36,7 +86,7 @@ try {
     $expectedVersion=([IO.File]::ReadAllText((Join-Path $PSScriptRoot '..\VERSION'))).Trim()
     Assert ($form.Text -match [regex]::Escape($expectedVersion)) 'Current software version is missing from window title.'
     Assert ($form.Text -match 'SynthTag.*打AI标签') 'Software name is missing from window title.'
-    foreach ($controlName in @('Form','List','Add','Scan','Remove','Files','Folder','Paste','Clear','Settings','Export','Backup','Bar','Status','DetailTitle','DetailBody','CopyDetails','EmptyPanel','TotalCount','PendingCount','TaggedCount','IssueCount','ProgressText')) {
+    foreach ($controlName in @('Form','List','Add','Scan','Remove','Files','Folder','Paste','Clear','Settings','Export','Backup','Bar','Status','TaskCard','TaskState','DetailTitle','DetailBody','CopyDetails','EmptyPanel','TotalCount','PendingCount','TaggedCount','IssueCount','ProgressText')) {
         Assert ($null -ne $ui.$controlName) ('Main interface is missing '+$controlName+'.')
     }
     Assert ($btnSettings.Enabled -and [bool]$btnSettings.Text) 'Settings entry is unavailable.'
@@ -103,14 +153,23 @@ function Save-SynthTagUpdate($Update,[string]$DestinationDirectory) {
         $NoUI = $true
     }
     $normalSize=$form.Size
-    $form.Size=$form.MinimumSize
-    $form.PerformLayout(); [Windows.Forms.Application]::DoEvents()
-    foreach ($control in @($ui.Files,$ui.Folder,$ui.Paste,$ui.Clear,$ui.Settings,$ui.Scan,$ui.Remove,$ui.Export,$ui.Add)) {
-        Assert ($control.Left -ge 0 -and $control.Right -le $control.Parent.ClientSize.Width) ('Action is clipped at minimum window width: '+$control.Text)
+    $summaryBar = $form.Controls[0].GetControlFromPosition(0,2)
+    $summaryBar.ClientSize = [Drawing.Size]::new(801,$summaryBar.ClientSize.Height)
+    for ($cycle=0; $cycle -lt 4; $cycle++) {
+        foreach ($size in @($form.MinimumSize,[Drawing.Size]::new(940,675),$normalSize,[Drawing.Size]::new(1290,825))) {
+            $form.Size=$size
+            $form.PerformLayout()
+            Assert-MainLayout $ui
+        }
     }
-    Assert (-not $ui.Remove.Bounds.IntersectsWith($ui.Export.Bounds)) 'Secondary actions overlap when the window is narrow.'
-    Assert (-not $ui.Export.Bounds.IntersectsWith($ui.Add.Bounds)) 'Primary action overlaps export when the window is narrow.'
-    Assert (-not $ui.Paste.Bounds.IntersectsWith($ui.Clear.Bounds)) 'Import and clear actions overlap at minimum width.'
+    $form.Size=$form.MinimumSize
+    $form.PerformLayout()
+    Assert ($ui.TaskState.Width -lt $ui.TaskCard.Width -and $ui.Status.Width -ge 484) 'The result summary is clipped at minimum width.'
+    $form.WindowState='Maximized'
+    [Windows.Forms.Application]::DoEvents()
+    Assert-MainLayout $ui
+    Assert $ui.ShortcutHint.Visible 'Maximizing did not restore the shortcut hint.'
+    $form.WindowState='Normal'
     $form.Size=$normalSize; $form.PerformLayout(); [Windows.Forms.Application]::DoEvents()
     Assert $ui.EmptyPanel.Visible 'Empty list must explain how to add images.'
     Assert-CountChip $ui.TotalCount 0 'Empty total count is incorrect.'
@@ -118,12 +177,21 @@ function Save-SynthTagUpdate($Update,[string]$DestinationDirectory) {
     $badPath=Join-Path $fixtureRoot '损坏图片.png'
     [IO.File]::WriteAllBytes($badPath,[byte[]]@())
     Add-Paths @($path,$badPath)
+    Assert ($ui.TaskState.Text -eq '部分失败' -and $ui.TaskCard.AccentKind -eq 'warning') 'A mixed import does not show a persistent partial failure state.'
+    Assert ($lblStatus.Text -match '读取异常 1' -and -not $bar.Visible -and -not $ui.ProgressText.Visible) 'A finished import shows stale progress or omits the failure count.'
     Assert ($list.Items.Count -eq 2) 'Both fixture paths must appear.'
     Assert ((Get-ItemState $script:Items[$path.ToLowerInvariant()]) -eq 'untagged') 'Valid PNG must be pending tag.'
     Assert ((Get-ItemState $script:Items[$badPath.ToLowerInvariant()]) -eq 'unreadable') 'Broken PNG must show read failure.'
     Assert ($script:Items[$badPath.ToLowerInvariant()].SubItems[2].Text -eq '文件检查异常') 'File validation failure is mislabeled as a thumbnail read failure.'
     Assert ($script:Items[$badPath.ToLowerInvariant()].ToolTipText -match 'empty|空') 'Failure tooltip lacks actual reason.'
     Assert (-not $ui.EmptyPanel.Visible) 'Empty-state instructions obscure the populated list.'
+    foreach ($size in @($form.MinimumSize,$normalSize,$form.MinimumSize,$normalSize)) {
+        $form.Size=$size
+        $form.PerformLayout()
+        Assert-MainLayout $ui
+        $columnWidth=($list.Columns | Measure-Object Width -Sum).Sum
+        Assert ($columnWidth -le $list.ClientSize.Width -and $list.Columns[3].Width -gt 0) 'A populated list clips its folder column after resizing.'
+    }
     Assert-CountChip $ui.TotalCount 2 'Total must count both fixtures.'
     Assert-CountChip $ui.PendingCount 1 'Only the healthy image is pending.'
     Assert-CountChip $ui.TaggedCount 0 'No image has been tagged yet.'
@@ -141,8 +209,16 @@ function Save-SynthTagUpdate($Update,[string]$DestinationDirectory) {
     $brokenItem.Selected=$true; $brokenItem.Focused=$true
     [Windows.Forms.Application]::DoEvents()
     $details=$ui.DetailTitle.Text+' '+$ui.DetailBody.Text
+    Assert ($ui.DetailBody -is [Windows.Forms.Label] -and -not $ui.DetailBody.CanSelect -and $ui.DetailBody.Parent.AutoScroll) 'The detail text should stay scrollable without accepting a text caret.'
     Assert ($details -match [regex]::Escape([IO.Path]::GetFileName($badPath))) 'Selection details omit the affected filename.'
     Assert ($details -match '文件没有内容' -and $details -match '重新复制或导出') 'Selection details must explain the empty file and next step in plain Chinese.'
+    $shortDetail = $ui.DetailBody.Text
+    $detailScroll = $ui.DetailBody.Parent
+    try {
+        $ui.DetailBody.Text = ((1..15 | ForEach-Object { '诊断详情第 ' + $_ + ' 行' }) -join "`r`n")
+        $detailScroll.PerformLayout()
+        Assert ($detailScroll.VerticalScroll.Visible -and -not $detailScroll.HorizontalScroll.Visible) 'Long detail text is clipped instead of scrolling vertically.'
+    } finally { $ui.DetailBody.Text = $shortDetail }
     $originalDiagnostic=$script:LastFileErrors[$badPath.ToLowerInvariant()]
     Assert (-not $details.Contains($originalDiagnostic) -and $script:LastFileErrors[$badPath.ToLowerInvariant()] -eq $originalDiagnostic) 'Raw diagnostics should be retained separately from user-facing details.'
     Assert $ui.CopyDetails.Enabled 'Detailed error cannot be copied.'
@@ -233,7 +309,6 @@ function Save-SynthTagUpdate($Update,[string]$DestinationDirectory) {
     $brokenItem.Selected=$true; $warningItem.Selected=$true; [Windows.Forms.Application]::DoEvents()
     Assert ($ui.DetailTitle.Text -match '2' -and -not $ui.CopyDetails.Enabled) 'Multi-selection displays stale single-file details.'
     $warningItem.Selected=$false; [Windows.Forms.Application]::DoEvents()
-    $lblStatus.Text='处理完成。共 4 个文件，2 个已有标签，2 个需关注。'
     $settings=New-SettingsDialog
     try {
         $settingsControls=@(Get-ControlTree $settings)
@@ -289,6 +364,7 @@ function Save-SynthTagUpdate($Update,[string]$DestinationDirectory) {
     Assert ((Get-ItemState $script:Items[(Get-NormalizedPathKey $srcTagged)]) -eq 'tagged') 'Original tag state was not cached.'
     $null = Invoke-ExifTool -ExifArgs @('-overwrite_original', "-XMP-dc:Subject-=$TAG") -Files @($srcTagged)
     Run-Action 'add'
+    Assert ($ui.TaskState.Text -eq '全部完成' -and $ui.TaskCard.AccentKind -eq 'success' -and -not $bar.Visible) 'A successful write leaves the app looking busy.'
     Assert ((Get-FileHash -LiteralPath $outsideImage).Hash -eq $outsideHash) 'Batch modified a file outside the imported directory.'
     $folderSubjects = Get-Subjects -Files @($srcUntagged, $srcTagged, $srcDup)
     foreach ($source in @($srcUntagged, $srcTagged, $srcDup)) {
@@ -298,8 +374,12 @@ function Save-SynthTagUpdate($Update,[string]$DestinationDirectory) {
     $ui.Clear.PerformClick()
     [Windows.Forms.Application]::DoEvents()
     $progressValues = New-Object Collections.Generic.List[int]
+    $progressPhases = New-Object Collections.Generic.List[string]
     $progressHandler = [EventHandler]{
-        if ($bar.Value -gt 0) { $progressValues.Add($bar.Value) }
+        if ($bar.Value -gt 0) {
+            $progressValues.Add($bar.Value)
+            $progressPhases.Add($ui.TaskState.Text)
+        }
     }
     $batchFiles = @(foreach ($i in 1..34) {
         $file = Join-Path $fixtureRoot ('progress-{0}.png' -f $i)
@@ -311,12 +391,43 @@ function Save-SynthTagUpdate($Update,[string]$DestinationDirectory) {
     try {
         Add-Paths $batchFiles
         Assert (($progressValues -join ',') -eq '32,34') 'The real progress control advances once per completed scan batch.'
+        Assert (($progressPhases -join ',') -eq '检查中,检查中' -and $ui.TaskState.Text -eq '全部完成') 'Batch checking shows an incorrect active or finished state.'
         Assert-CountChip $ui.TaggedCount 34 'Tag states are displayed after batched import.'
     } finally {
         $script:ForceStorageCategory = ''
         $bar.Remove_ValueChanged($progressHandler)
     }
     $ui.Clear.PerformClick()
+    [Windows.Forms.Application]::DoEvents()
+    Add-Paths @($badPath)
+    Run-Action 'add'
+    Assert ($ui.TaskState.Text -eq '全部失败' -and $ui.TaskCard.AccentKind -eq 'error' -and -not $bar.Visible) 'An all-failed write appears unfinished or successful.'
+    Add-Paths @($path)
+    Assert ($ui.TaskState.Text -eq '全部完成') 'A successful import inherited failures from an earlier import.'
+    Run-Action 'add'
+    Assert ($ui.TaskState.Text -eq '部分失败' -and $lblStatus.Text -match '失败 1 个') 'A mixed write does not show the correct outcome and failure count.'
+    if ($RenderDirectory) {
+        $badRow = $script:Items[(Get-NormalizedPathKey $badPath)]
+        $badRow.Selected = $true
+        $form.PerformLayout()
+        $render = New-Object Drawing.Bitmap($form.Width,$form.Height)
+        try { $form.DrawToBitmap($render,[Drawing.Rectangle]::new(0,0,$form.Width,$form.Height)); $render.Save((Join-Path $RenderDirectory 'partial.png'),[Drawing.Imaging.ImageFormat]::Png) }
+        finally { $render.Dispose() }
+    }
+    $ui.Clear.PerformClick()
+    $warnOnlyPath = New-FixtureImage '处理有警告.png'
+    Add-Paths @($warnOnlyPath)
+    $originalWriter=${function:Set-SafeFileTag}
+    try {
+        function Set-SafeFileTag {
+            Assert ($ui.TaskState.Text -eq '处理中' -and $bar.Visible) 'A running write omitted its active progress state.'
+            [pscustomobject]@{ Success=$true; Warning='测试警告' }
+        }
+        Run-Action 'add'
+        Assert ($ui.TaskState.Text -eq '完成 · 有警告' -and $lblStatus.Text -match '警告 1 个' -and -not $bar.Visible) 'A completed write with a warning appears busy or failed.'
+    } finally { ${function:Set-SafeFileTag}=$originalWriter }
+    $ui.Clear.PerformClick()
+    Assert ($ui.TaskState.Text -eq '等待操作' -and -not $ui.ProgressText.Visible) 'Clearing the list leaves a stale result or progress state.'
     [Windows.Forms.Application]::DoEvents()
     if ($RenderDirectory) {
         $render=New-Object Drawing.Bitmap($form.Width,$form.Height)
@@ -344,7 +455,8 @@ function Save-SynthTagUpdate($Update,[string]$DestinationDirectory) {
         Assert (($script:installHandoff -join '|') -eq "$($script:LauncherPath)|$($script:DownloadedUpdate)|$expectedVersion|99.0.0" -and
             $form.IsDisposed) 'Restart-to-update did not hand off the correct paths and version before closing the app.'
     } finally { $settings.Dispose() }
-    Write-Output 'PASS: current-version Chinese UI, file operations, batch progress, startup update popup and restart-to-update.'
+    foreach ($factor in @(1.25,1.5,2.0)) { Assert-ScaledMainLayout $factor $expectedVersion }
+    Write-Output 'PASS: window resizing, maximizing and simulated display scaling, detail text, batch progress and results, file operations, and online update.'
 } finally {
     [Threading.Thread]::CurrentThread.CurrentCulture=$oldCulture
     [Threading.Thread]::CurrentThread.CurrentUICulture=$oldUICulture

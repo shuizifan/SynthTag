@@ -464,7 +464,10 @@ namespace SynthTag {
         protected override void OnPaint(PaintEventArgs e) {
             e.Graphics.Clear(Color.White);
             e.Graphics.SmoothingMode=SmoothingMode.AntiAlias;
-            var zone=new Rectangle(18,16,Math.Max(40,Width-36),Math.Max(40,Height-32));
+            float scale=e.Graphics.DpiY/96f;
+            int inset=(int)Math.Round(16*scale);
+            var zone=new Rectangle(inset,inset,Width-2*inset,Height-2*inset);
+            if(zone.Width<8 || zone.Height<8) return;
             Color zoneFill=dragActive?Color.FromArgb(239,246,255):Color.FromArgb(250,251,253);
             Color zoneBorder=dragActive?Color.FromArgb(59,130,246):Color.FromArgb(209,217,228);
             using(var p=UiDrawing.Rounded(zone,12)) {
@@ -475,38 +478,61 @@ namespace SynthTag {
                     e.Graphics.DrawPath(pen,p);
                 }
             }
-            int cx=Width/2;
-            int cy=Math.Max(78,Height/2-18);
-            // Soft circular halo + mini brand tag icon
-            var halo=new Rectangle(cx-28,cy-62,56,56);
-            using(var hb=new SolidBrush(Color.FromArgb(239,246,255))) e.Graphics.FillEllipse(hb,halo);
-            using(var hp=new Pen(Color.FromArgb(219,234,254),1f)) e.Graphics.DrawEllipse(hp,halo);
-            UiDrawing.DrawBrandSquircle(e.Graphics,new Rectangle(cx-17,cy-51,34,34));
-
             using(var titleFont=new Font("Microsoft YaHei UI",11.5f,FontStyle.Bold))
             using(var subFont=new Font("Microsoft YaHei UI",9.2f,FontStyle.Regular))
             using(var pillFont=new Font("Segoe UI Semibold",8.2f,FontStyle.Bold)) {
                 string title = dragActive ? "松开鼠标即可添加文件并自动检测标签" : "将图片、视频或文件夹拖到这里";
-                TextRenderer.DrawText(e.Graphics,title,titleFont,new Rectangle(30,cy+2,Width-60,28),Color.FromArgb(15,23,42),TextFormatFlags.HorizontalCenter|TextFormatFlags.VerticalCenter|TextFormatFlags.NoPrefix);
-                TextRenderer.DrawText(e.Graphics,"也可点击上方按钮选择，或按 Ctrl + V 直接粘贴文件与路径",subFont,new Rectangle(30,cy+32,Width-60,24),Color.FromArgb(100,116,139),TextFormatFlags.HorizontalCenter|TextFormatFlags.VerticalCenter|TextFormatFlags.NoPrefix);
-
+                string subtitle="也可点击上方按钮选择，或按 Ctrl + V 直接粘贴文件与路径";
+                var centerText=TextFormatFlags.HorizontalCenter|TextFormatFlags.VerticalCenter|TextFormatFlags.SingleLine|TextFormatFlags.EndEllipsis|TextFormatFlags.NoPrefix;
+                int titleHeight=TextRenderer.MeasureText(e.Graphics,title,titleFont).Height;
+                int subHeight=TextRenderer.MeasureText(e.Graphics,subtitle,subFont).Height;
+                int gap=(int)Math.Round(8*scale);
+                int haloSize=(int)Math.Round(56*scale);
+                int iconSize=(int)Math.Round(34*scale);
                 string[] formats=new[]{ "JPG / JPEG", "PNG", "TIFF", "WebP", "MP4 / MOV" };
-                int pillGap=8, totalW=-pillGap;
+                int pillHeight=TextRenderer.MeasureText(e.Graphics,formats[0],pillFont).Height+gap;
+                int totalW=-gap;
                 var widths=new int[formats.Length];
                 for(int i=0;i<formats.Length;i++) {
-                    widths[i]=TextRenderer.MeasureText(e.Graphics,formats[i],pillFont).Width+18;
-                    totalW+=widths[i]+pillGap;
+                    widths[i]=TextRenderer.MeasureText(e.Graphics,formats[i],pillFont).Width+2*gap;
+                    totalW+=widths[i]+gap;
                 }
-                int px=cx-totalW/2, py=cy+66;
-                if(py+24 < zone.Bottom-8) {
+                int room=zone.Height-2*gap;
+                int contentHeight=titleHeight;
+                bool showSubtitle=contentHeight+gap+subHeight<=room;
+                if(showSubtitle) contentHeight+=gap+subHeight;
+                bool showIcon=contentHeight+2*gap+haloSize<=room;
+                if(showIcon) contentHeight+=2*gap+haloSize;
+                bool showFormats=showIcon && totalW<=zone.Width-2*gap && contentHeight+2*gap+pillHeight<=room;
+                if(showFormats) contentHeight+=2*gap+pillHeight;
+                int cx=zone.Left+zone.Width/2;
+                int y=zone.Top+Math.Max(0,(zone.Height-contentHeight)/2);
+                if(showIcon) {
+                    var halo=new Rectangle(cx-haloSize/2,y,haloSize,haloSize);
+                    using(var hb=new SolidBrush(Color.FromArgb(239,246,255))) e.Graphics.FillEllipse(hb,halo);
+                    using(var hp=new Pen(Color.FromArgb(219,234,254),1f)) e.Graphics.DrawEllipse(hp,halo);
+                    UiDrawing.DrawBrandSquircle(e.Graphics,new Rectangle(cx-iconSize/2,y+(haloSize-iconSize)/2,iconSize,iconSize));
+                    y+=haloSize+2*gap;
+                }
+                var line=new Rectangle(zone.Left+gap,y,Math.Max(1,zone.Width-2*gap),titleHeight);
+                TextRenderer.DrawText(e.Graphics,title,titleFont,line,Color.FromArgb(15,23,42),centerText);
+                y+=titleHeight;
+                if(showSubtitle) {
+                    line.Y=y+gap;
+                    line.Height=subHeight;
+                    TextRenderer.DrawText(e.Graphics,subtitle,subFont,line,Color.FromArgb(100,116,139),centerText);
+                    y+=gap+subHeight;
+                }
+                if(showFormats) {
+                    int px=cx-totalW/2, py=y+2*gap;
                     for(int i=0;i<formats.Length;i++) {
-                        var pr=new Rectangle(px,py,widths[i],22);
-                        using(var pp=UiDrawing.Rounded(pr,11)) {
+                        var pr=new Rectangle(px,py,widths[i],pillHeight);
+                        using(var pp=UiDrawing.Rounded(pr,pillHeight/2)) {
                             using(var pb=new SolidBrush(Color.White)) e.Graphics.FillPath(pb,pp);
                             using(var ppen=new Pen(Color.FromArgb(226,232,240),1f)) e.Graphics.DrawPath(ppen,pp);
                         }
-                        TextRenderer.DrawText(e.Graphics,formats[i],pillFont,pr,Color.FromArgb(71,85,105),TextFormatFlags.HorizontalCenter|TextFormatFlags.VerticalCenter|TextFormatFlags.NoPrefix);
-                        px+=widths[i]+pillGap;
+                        TextRenderer.DrawText(e.Graphics,formats[i],pillFont,pr,Color.FromArgb(71,85,105),centerText);
+                        px+=widths[i]+gap;
                     }
                 }
             }
@@ -674,11 +700,20 @@ function New-UiLabel([string]$Text,[single]$Size=9.5,[bool]$Bold=$false) {
     return $label
 }
 
+function Fit-UiWindowToScreen([Windows.Forms.Form]$Window) {
+    $workArea=[Windows.Forms.Screen]::FromPoint([Windows.Forms.Cursor]::Position).WorkingArea
+    if ($Window.Width -gt $workArea.Width -or $Window.Height -gt $workArea.Height) {
+        $Window.Size=[Drawing.Size]::new([Math]::Min($Window.Width,$workArea.Width),[Math]::Min($Window.Height,$workArea.Height))
+    }
+}
+
 function New-SynthTagWindow([string]$Version) {
     $form=New-Object Windows.Forms.Form
+    $form.SuspendLayout()
+    $form.AutoScaleDimensions=[Drawing.SizeF]::new(96,96)
+    $form.AutoScaleMode='Dpi'
     $form.Text="SynthTag（打AI标签） v$Version"
     $form.ClientSize=New-Object Drawing.Size(1060,730)
-    $form.MinimumSize=New-Object Drawing.Size(860,640)
     $form.StartPosition='CenterScreen'; $form.AllowDrop=$true
     $form.BackColor=[Drawing.Color]::FromArgb(244,246,250)
     $form.Font=New-Object Drawing.Font('Microsoft YaHei UI',9.5)
@@ -686,7 +721,8 @@ function New-SynthTagWindow([string]$Version) {
     $root=New-Object Windows.Forms.TableLayoutPanel
     $root.Dock='Fill'; $root.Padding=New-Object Windows.Forms.Padding(24,16,24,12)
     $root.ColumnCount=1; $root.RowCount=7
-    foreach ($height in @(60,46,38,-1,118,54,32)) {
+    $null=$root.ColumnStyles.Add([Windows.Forms.ColumnStyle]::new([Windows.Forms.SizeType]::Percent,100))
+    foreach ($height in @(60,46,38,-1,118,54,54)) {
         $row=New-Object Windows.Forms.RowStyle
         if ($height -eq -1) { $row.SizeType='Percent'; $row.Height=100 } else { $row.SizeType='Absolute'; $row.Height=$height }
         $null=$root.RowStyles.Add($row)
@@ -694,7 +730,13 @@ function New-SynthTagWindow([string]$Version) {
     $form.Controls.Add($root)
 
     # Row 0: Brand Header
-    $header=New-Object Windows.Forms.Panel; $header.Size=New-Object Drawing.Size(1012,60); $header.Dock='Fill'; $header.Margin=New-Object Windows.Forms.Padding(0)
+    $header=New-Object Windows.Forms.TableLayoutPanel
+    $header.Dock='Fill'; $header.Margin=New-Object Windows.Forms.Padding(0)
+    $header.ColumnCount=2; $header.RowCount=1
+    $null=$header.ColumnStyles.Add([Windows.Forms.ColumnStyle]::new([Windows.Forms.SizeType]::Percent,100))
+    $null=$header.ColumnStyles.Add([Windows.Forms.ColumnStyle]::new([Windows.Forms.SizeType]::AutoSize))
+    $identity=New-Object Windows.Forms.Panel
+    $identity.Dock='Fill'; $identity.Margin=New-Object Windows.Forms.Padding(0)
     $logo=New-Object SynthTag.ModernBrandLogo; $logo.SetBounds(0,5,42,42)
     $brand=New-UiLabel 'SynthTag' 19 $true; $brand.ForeColor=[Drawing.Color]::FromArgb(15,23,42); $brand.SetBounds(50,1,134,32)
     $brand.Font=New-Object Drawing.Font('Segoe UI',19,[Drawing.FontStyle]::Bold)
@@ -709,20 +751,37 @@ function New-SynthTagWindow([string]$Version) {
     $tagBadge.ForeColor=[Drawing.Color]::FromArgb(71,85,105)
     $tagBadge.SetBounds(248,8,266,21)
     $description=New-UiLabel '批量添加、检查与移除图片和视频的 XMP 标签' 8.8; $description.SetBounds(52,35,580,20)
-    $settings=New-UiButton '设置与诊断' 112; $settings.Anchor='Top,Right'; $settings.Location=New-Object Drawing.Point(900,8)
-    $header.Controls.AddRange(@($logo,$brand,$versionLabel,$tagBadge,$description,$settings)); $root.Controls.Add($header,0,0)
+    $settings=New-UiButton '设置与诊断' 112
+    $settings.Anchor='Top,Right'; $settings.Margin=New-Object Windows.Forms.Padding(0,8,0,0)
+    $identity.Controls.AddRange(@($logo,$brand,$versionLabel,$tagBadge,$description))
+    $header.Controls.Add($identity,0,0); $header.Controls.Add($settings,1,0); $root.Controls.Add($header,0,0)
 
     # Row 1: Import Toolbar
-    $tools=New-Object Windows.Forms.Panel; $tools.Size=New-Object Drawing.Size(1012,46); $tools.Dock='Fill'; $tools.Margin=New-Object Windows.Forms.Padding(0)
-    $files=New-UiButton '+  添加文件' 114; $files.Location=New-Object Drawing.Point(0,5)
-    $folder=New-UiButton '添加文件夹' 112; $folder.Location=New-Object Drawing.Point(122,5)
-    $paste=New-UiButton '粘贴路径' 98; $paste.Location=New-Object Drawing.Point(242,5)
-    $clear=New-UiButton '清空列表' 98; $clear.Anchor='Top,Right'; $clear.Location=New-Object Drawing.Point(914,5)
-    $tools.Controls.AddRange(@($files,$folder,$paste,$clear)); $root.Controls.Add($tools,0,1)
+    $tools=New-Object Windows.Forms.TableLayoutPanel
+    $tools.Dock='Fill'; $tools.Margin=New-Object Windows.Forms.Padding(0)
+    $tools.ColumnCount=2; $tools.RowCount=1
+    $null=$tools.ColumnStyles.Add([Windows.Forms.ColumnStyle]::new([Windows.Forms.SizeType]::Percent,100))
+    $null=$tools.ColumnStyles.Add([Windows.Forms.ColumnStyle]::new([Windows.Forms.SizeType]::AutoSize))
+    $importActions=New-Object Windows.Forms.FlowLayoutPanel
+    $importActions.AutoSize=$true; $importActions.AutoSizeMode='GrowAndShrink'; $importActions.WrapContents=$false
+    $importActions.Anchor='Left'; $importActions.Margin=New-Object Windows.Forms.Padding(0)
+    $files=New-UiButton '+  添加文件' 114
+    $folder=New-UiButton '添加文件夹' 112
+    $paste=New-UiButton '粘贴路径' 98
+    $clear=New-UiButton '清空列表' 98
+    $clear.Anchor='Right'; $clear.Margin=New-Object Windows.Forms.Padding(0)
+    $importActions.Controls.AddRange(@($files,$folder,$paste))
+    $tools.Controls.Add($importActions,0,0); $tools.Controls.Add($clear,1,0); $root.Controls.Add($tools,0,1)
 
     # Row 2: Overview Stat Pills + Shortcut Hint
-    $summaryBar=New-Object Windows.Forms.Panel; $summaryBar.Size=New-Object Drawing.Size(1012,38); $summaryBar.Dock='Fill'; $summaryBar.Margin=New-Object Windows.Forms.Padding(0)
-    $summary=New-Object Windows.Forms.FlowLayoutPanel; $summary.SetBounds(0,4,620,30); $summary.Margin=New-Object Windows.Forms.Padding(0); $summary.WrapContents=$false
+    $summaryBar=New-Object Windows.Forms.TableLayoutPanel
+    $summaryBar.Dock='Fill'; $summaryBar.Margin=New-Object Windows.Forms.Padding(0)
+    $summaryBar.ColumnCount=2; $summaryBar.RowCount=1
+    $null=$summaryBar.ColumnStyles.Add([Windows.Forms.ColumnStyle]::new([Windows.Forms.SizeType]::AutoSize))
+    $null=$summaryBar.ColumnStyles.Add([Windows.Forms.ColumnStyle]::new([Windows.Forms.SizeType]::Percent,100))
+    $summary=New-Object Windows.Forms.FlowLayoutPanel
+    $summary.AutoSize=$true; $summary.AutoSizeMode='GrowAndShrink'; $summary.Anchor='Left'
+    $summary.Margin=New-Object Windows.Forms.Padding(0); $summary.WrapContents=$false
     $counts=@{}
     foreach ($entry in @(
         @('TotalCount','全部  0',116,'neutral'),
@@ -737,13 +796,20 @@ function New-SynthTagWindow([string]$Version) {
         $summary.Controls.Add($chip); $counts[$entry[0]]=$chip
     }
     $shortcutHint=New-UiLabel '拖拽添加  ·  Ctrl+V 粘贴  ·  F5 刷新  ·  双击定位文件' 8.5
-    $shortcutHint.TextAlign='MiddleRight'; $shortcutHint.ForeColor=[Drawing.Color]::FromArgb(148,163,184)
-    $shortcutHint.Anchor='Top,Right'; $shortcutHint.SetBounds(640,6,372,24)
-    $summaryBar.Add_SizeChanged({
-        param($s,$e)
-        $shortcutHint.Visible = ($s.ClientSize.Width -ge 880)
+    $shortcutHint.TextAlign='MiddleRight'; $shortcutHint.ForeColor=[Drawing.Color]::FromArgb(100,116,139)
+    $shortcutHint.Dock='Fill'; $shortcutHint.Margin=New-Object Windows.Forms.Padding(12,0,0,0)
+    $summaryBar.Controls.Add($summary,0,0)
+    $summaryBar.Controls.Add($shortcutHint,1,0)
+    $summaryBar.Add_Layout({
+        param($sender,$eventArgs)
+        $chips = $sender.GetControlFromPosition(0,0)
+        $hint = $sender.GetControlFromPosition(1,0)
+        if (-not $chips -or -not $hint) { return }
+        $required = $chips.PreferredSize.Width + $hint.PreferredWidth + $hint.Margin.Horizontal
+        $fits = $sender.ClientSize.Width -ge $required
+        if ($hint.Visible -ne $fits) { $hint.Visible = $fits }
     })
-    $summaryBar.Controls.AddRange(@($summary,$shortcutHint)); $root.Controls.Add($summaryBar,0,2)
+    $root.Controls.Add($summaryBar,0,2)
 
     # Row 3: Main File List Card & Empty Dropzone
     $card=New-Object SynthTag.ModernCard; $card.Dock='Fill'; $card.Margin=New-Object Windows.Forms.Padding(0,2,0,10); $card.Padding=New-Object Windows.Forms.Padding(1)
@@ -755,10 +821,16 @@ function New-SynthTagWindow([string]$Version) {
     $list.Add_ClientSizeChanged({
         param($sender,$eventArgs)
         if ($sender.Columns.Count -eq 4) {
-            $available=[Math]::Max(560,$sender.ClientSize.Width-4)
-            $sender.Columns[0].Width=[Math]::Max(220,[int]($available*0.32))
-            $sender.Columns[1].Width=64; $sender.Columns[2].Width=160
-            $sender.Columns[3].Width=[Math]::Max(160,$available-$sender.Columns[0].Width-224)
+            $available=$sender.ClientSize.Width-4
+            if ($available -le 0) { return }
+            $typeWidth=[Math]::Max(64,[Windows.Forms.TextRenderer]::MeasureText('类型',$sender.Font).Width+28)
+            $statusWidth=[Math]::Max(160,[Windows.Forms.TextRenderer]::MeasureText('已完成 · 有警告',$sender.Font).Width+50)
+            $nameWidth=[int]($available*0.32)
+            $folderWidth=[Math]::Max(0,$available-$nameWidth-$typeWidth-$statusWidth)
+            $widths=@($nameWidth,$typeWidth,$statusWidth,$folderWidth)
+            for ($index=0; $index -lt $widths.Count; $index++) {
+                if ($sender.Columns[$index].Width -ne $widths[$index]) { $sender.Columns[$index].Width=$widths[$index] }
+            }
         }
     })
     $empty=New-Object SynthTag.ModernEmptyState; $empty.Dock='Fill'; $empty.AllowDrop=$true
@@ -774,39 +846,73 @@ function New-SynthTagWindow([string]$Version) {
     $null=$detail.RowStyles.Add((New-Object Windows.Forms.RowStyle([Windows.Forms.SizeType]::Absolute,22)))
     $null=$detail.RowStyles.Add((New-Object Windows.Forms.RowStyle([Windows.Forms.SizeType]::Percent,100)))
     $detailTitle=New-UiLabel '文件详情' 9.2 $true; $detailTitle.Dock='Fill'; $detailTitle.BackColor=[Drawing.Color]::White; $detailTitle.ForeColor=[Drawing.Color]::FromArgb(15,23,42); $detailTitle.Margin=New-Object Windows.Forms.Padding(0)
-    $detailBody=New-Object Windows.Forms.TextBox; $detailBody.Dock='Fill'; $detailBody.BorderStyle='None'; $detailBody.Multiline=$true; $detailBody.ReadOnly=$true; $detailBody.ScrollBars='None'
-    $detailBody.BackColor=[Drawing.Color]::White; $detailBody.ForeColor=[Drawing.Color]::FromArgb(71,85,105); $detailBody.Font=New-Object Drawing.Font('Microsoft YaHei UI',9)
-    $detailBody.Text='添加文件后，选中一行查看完整路径和处理结果。'; $detailBody.Margin=New-Object Windows.Forms.Padding(1,3,12,0)
+    $detailTitle.AutoEllipsis=$true; $detailTitle.UseMnemonic=$false
+    $detailScroll=New-Object Windows.Forms.Panel
+    $detailScroll.Dock='Fill'; $detailScroll.AutoScroll=$true; $detailScroll.TabStop=$false
+    $detailScroll.Margin=New-Object Windows.Forms.Padding(1,3,12,0)
+    $detailBody=New-UiLabel '添加文件后，选中一行查看完整路径和处理结果。' 9
+    $detailBody.AutoSize=$true; $detailBody.UseMnemonic=$false
+    $detailBody.ForeColor=[Drawing.Color]::FromArgb(71,85,105)
+    $detailScroll.Controls.Add($detailBody)
+    $detailScroll.Add_SizeChanged({
+        param($sender,$eventArgs)
+        $width=[Math]::Max(1,$sender.Width-[Windows.Forms.SystemInformation]::VerticalScrollBarWidth)
+        $sender.Controls[0].MaximumSize=[Drawing.Size]::new($width,0)
+    })
     $detailBody.Add_TextChanged({
-        param($s,$e)
-        $lineCount = (@($s.Text -split "`r?`n")).Count
-        $desired = if ($lineCount -gt 4) { [Windows.Forms.ScrollBars]::Vertical } else { [Windows.Forms.ScrollBars]::None }
-        if ($s.ScrollBars -ne $desired) { $s.ScrollBars = $desired }
+        param($sender,$eventArgs)
+        $sender.Parent.AutoScrollPosition=[Drawing.Point]::Empty
     })
     $copyDetails=New-UiButton '复制详情' 98; $copyDetails.Height=34; $copyDetails.Enabled=$false; $copyDetails.Anchor='Right'; $copyDetails.Margin=New-Object Windows.Forms.Padding(0,6,2,0)
-    $detail.Controls.Add($detailTitle,0,0); $detail.Controls.Add($detailBody,0,1); $detail.Controls.Add($copyDetails,1,0); $detail.SetRowSpan($copyDetails,2)
+    $detail.Controls.Add($detailTitle,0,0); $detail.Controls.Add($detailScroll,0,1); $detail.Controls.Add($copyDetails,1,0); $detail.SetRowSpan($copyDetails,2)
     $detailCard.Controls.Add($detail); $root.Controls.Add($detailCard,0,4)
 
     # Row 5: Bottom Action Bar
-    $actions=New-Object Windows.Forms.Panel; $actions.Size=New-Object Drawing.Size(1012,54); $actions.Dock='Fill'; $actions.Margin=New-Object Windows.Forms.Padding(0)
-    $backup=New-Object SynthTag.ModernCheckBox; $backup.Text='保留原始文件备份'; $backup.AutoSize=$true; $backup.Location=New-Object Drawing.Point(2,15)
-    $scan=New-UiButton '检查标签' 96; $scan.Location=New-Object Drawing.Point(186,8)
-    $remove=New-UiButton '移除标签…' 106; $remove.Location=New-Object Drawing.Point(290,8)
-    $export=New-UiButton '导出问题清单' 124; $export.Anchor='Top,Right'; $export.Location=New-Object Drawing.Point(676,8)
-    $add=New-UiButton '开始添加标签' 198 $true; $add.Height=40; $add.Font=New-Object Drawing.Font('Microsoft YaHei UI',9.8,[Drawing.FontStyle]::Bold); $add.Anchor='Top,Right'; $add.Location=New-Object Drawing.Point(814,6)
-    $actions.Controls.AddRange(@($backup,$scan,$remove,$export,$add)); $root.Controls.Add($actions,0,5)
+    $actions=New-Object Windows.Forms.TableLayoutPanel
+    $actions.Dock='Fill'; $actions.Margin=New-Object Windows.Forms.Padding(0)
+    $actions.ColumnCount=3; $actions.RowCount=1
+    $null=$actions.ColumnStyles.Add([Windows.Forms.ColumnStyle]::new([Windows.Forms.SizeType]::AutoSize))
+    $null=$actions.ColumnStyles.Add([Windows.Forms.ColumnStyle]::new([Windows.Forms.SizeType]::Percent,100))
+    $null=$actions.ColumnStyles.Add([Windows.Forms.ColumnStyle]::new([Windows.Forms.SizeType]::AutoSize))
+    $leftActions=New-Object Windows.Forms.FlowLayoutPanel
+    $rightActions=New-Object Windows.Forms.FlowLayoutPanel
+    foreach ($group in @($leftActions,$rightActions)) {
+        $group.AutoSize=$true; $group.AutoSizeMode='GrowAndShrink'; $group.WrapContents=$false
+        $group.Margin=New-Object Windows.Forms.Padding(0); $group.Anchor='Left'
+    }
+    $backup=New-Object SynthTag.ModernCheckBox
+    $backup.Text='保留原始文件备份'; $backup.AutoSize=$true; $backup.Margin=New-Object Windows.Forms.Padding(2,6,22,0)
+    $scan=New-UiButton '检查标签' 96
+    $remove=New-UiButton '移除标签…' 106; $remove.Margin=New-Object Windows.Forms.Padding(0)
+    $export=New-UiButton '导出问题清单' 124; $export.Margin=New-Object Windows.Forms.Padding(0,2,12,0)
+    $add=New-UiButton '开始添加标签' 198 $true
+    $add.Height=40; $add.Font=New-Object Drawing.Font('Microsoft YaHei UI',9.8,[Drawing.FontStyle]::Bold); $add.Margin=New-Object Windows.Forms.Padding(0)
+    $leftActions.Controls.AddRange(@($backup,$scan,$remove))
+    $rightActions.Controls.AddRange(@($export,$add))
+    $actions.Controls.Add($leftActions,0,0); $actions.Controls.Add($rightActions,2,0)
+    $root.Controls.Add($actions,0,5)
 
     # Row 6: Footer Status & Progress Strip
-    $footer=New-Object Windows.Forms.TableLayoutPanel; $footer.Dock='Fill'; $footer.Margin=New-Object Windows.Forms.Padding(0); $footer.ColumnCount=2; $footer.RowCount=2
+    $taskCard=New-Object SynthTag.ModernDetailCard
+    $taskCard.Dock='Fill'; $taskCard.Margin=New-Object Windows.Forms.Padding(0)
+    $taskCard.Padding=New-Object Windows.Forms.Padding(16,5,14,7)
+    $footer=New-Object Windows.Forms.TableLayoutPanel; $footer.Dock='Fill'; $footer.Margin=New-Object Windows.Forms.Padding(0); $footer.ColumnCount=3; $footer.RowCount=2
+    $null=$footer.ColumnStyles.Add((New-Object Windows.Forms.ColumnStyle([Windows.Forms.SizeType]::Absolute,130)))
     $null=$footer.ColumnStyles.Add((New-Object Windows.Forms.ColumnStyle([Windows.Forms.SizeType]::Percent,100)))
-    $null=$footer.ColumnStyles.Add((New-Object Windows.Forms.ColumnStyle([Windows.Forms.SizeType]::Absolute,96)))
-    $null=$footer.RowStyles.Add((New-Object Windows.Forms.RowStyle([Windows.Forms.SizeType]::Absolute,6)))
+    $null=$footer.ColumnStyles.Add((New-Object Windows.Forms.ColumnStyle([Windows.Forms.SizeType]::AutoSize)))
     $null=$footer.RowStyles.Add((New-Object Windows.Forms.RowStyle([Windows.Forms.SizeType]::Percent,100)))
+    $null=$footer.RowStyles.Add((New-Object Windows.Forms.RowStyle([Windows.Forms.SizeType]::Absolute,5)))
+    $taskState=New-Object SynthTag.ModernBadgeLabel
+    $taskState.Size=[Drawing.Size]::new(116,30); $taskState.Anchor='Left'; $taskState.Margin=New-Object Windows.Forms.Padding(0)
+    $taskState.Font=New-Object Drawing.Font('Microsoft YaHei UI',10,[Drawing.FontStyle]::Bold)
     $bar=New-Object SynthTag.ModernProgress; $bar.Dock='Fill'; $bar.Margin=New-Object Windows.Forms.Padding(0); $bar.Visible=$false
-    $status=New-UiLabel '添加文件，然后开始打标签。' 9; $status.Dock='Fill'; $status.TextAlign='MiddleLeft'; $status.ForeColor=[Drawing.Color]::FromArgb(71,85,105); $status.Margin=New-Object Windows.Forms.Padding(0)
+    $status=New-UiLabel '添加文件，然后开始打标签。' 9.5; $status.Dock='Fill'; $status.TextAlign='MiddleLeft'; $status.ForeColor=[Drawing.Color]::FromArgb(30,41,59); $status.Margin=New-Object Windows.Forms.Padding(0)
     $status.AutoEllipsis=$true
-    $progressText=New-UiLabel '' 9 $true; $progressText.Dock='Fill'; $progressText.TextAlign='MiddleRight'; $progressText.ForeColor=[Drawing.Color]::FromArgb(37,99,235); $progressText.Margin=New-Object Windows.Forms.Padding(0)
-    $footer.Controls.Add($bar,0,0); $footer.SetColumnSpan($bar,2); $footer.Controls.Add($status,0,1); $footer.Controls.Add($progressText,1,1); $root.Controls.Add($footer,0,6)
+    $progressText=New-UiLabel '' 9.5 $true; $progressText.AutoSize=$true; $progressText.Anchor='Right'
+    $progressText.ForeColor=[Drawing.Color]::FromArgb(29,78,216); $progressText.Margin=New-Object Windows.Forms.Padding(10,0,0,0); $progressText.Visible=$false
+    $footer.Controls.Add($taskState,0,0); $footer.Controls.Add($status,1,0); $footer.Controls.Add($progressText,2,0)
+    $footer.Controls.Add($bar,0,1); $footer.SetColumnSpan($bar,3)
+    $taskCard.Controls.Add($footer); $root.Controls.Add($taskCard,0,6)
 
     # Context Menu & Tooltips
     $menu=New-Object Windows.Forms.ContextMenuStrip
@@ -823,15 +929,22 @@ function New-SynthTagWindow([string]$Version) {
     $form.Tag=@{ ToolTip=$tips }
     $form.Add_Disposed({ if ($this.Tag.ToolTip) { $this.Tag.ToolTip.Dispose() } })
 
+    $form.ResumeLayout($true)
+    $dpi=$form.CurrentAutoScaleDimensions
+    $form.MinimumSize=[Drawing.Size]::new([int][Math]::Round(860*$dpi.Width/96),[int][Math]::Round(640*$dpi.Height/96))
+    Fit-UiWindowToScreen $form
     return [pscustomobject]@{
-        Form=$form; List=$list; Files=$files; Folder=$folder; Paste=$paste; Clear=$clear; Settings=$settings; Add=$add; Scan=$scan; Remove=$remove; Export=$export; Backup=$backup; Bar=$bar; Status=$status
-        DetailCard=$detailCard; DetailTitle=$detailTitle; DetailBody=$detailBody; CopyDetails=$copyDetails; EmptyPanel=$empty; EmptyText=$emptyText; TotalCount=$counts.TotalCount; PendingCount=$counts.PendingCount; TaggedCount=$counts.TaggedCount; IssueCount=$counts.IssueCount; ProgressText=$progressText
+        Form=$form; List=$list; Files=$files; Folder=$folder; Paste=$paste; Clear=$clear; Settings=$settings; Add=$add; Scan=$scan; Remove=$remove; Export=$export; Backup=$backup; Bar=$bar; Status=$status; TaskCard=$taskCard; TaskState=$taskState
+        DetailCard=$detailCard; DetailTitle=$detailTitle; DetailBody=$detailBody; CopyDetails=$copyDetails; EmptyPanel=$empty; EmptyText=$emptyText; TotalCount=$counts.TotalCount; PendingCount=$counts.PendingCount; TaggedCount=$counts.TaggedCount; IssueCount=$counts.IssueCount; ProgressText=$progressText; ShortcutHint=$shortcutHint
         Menu=$menu; OpenFolder=$open; CopyPath=$copy; RemoveSelected=$removeSel; KeepSelected=$keep; PasteMenu=$pasteMenu; SelectAll=$selectAll
     }
 }
 
 function New-SynthTagUpdateWindow([string]$CurrentVersion, [string]$AvailableVersion) {
     $window = New-Object Windows.Forms.Form
+    $window.SuspendLayout()
+    $window.AutoScaleDimensions=[Drawing.SizeF]::new(96,96)
+    $window.AutoScaleMode='Dpi'
     $window.Name = 'SynthTagUpdateNotice'
     $window.Text = 'SynthTag 更新'
     $window.ClientSize = New-Object Drawing.Size(420,150)
@@ -858,11 +971,15 @@ function New-SynthTagUpdateWindow([string]$CurrentVersion, [string]$AvailableVer
     $window.AcceptButton = $download
     $window.CancelButton = $later
     $window.ActiveControl = $later
+    $window.ResumeLayout($true)
     return $window
 }
 
 function New-SynthTagSettingsWindow([string]$Version,[string]$EngineVersion,[string]$LogDirectory,[bool]$Healthy,[string]$LogError) {
     $window=New-Object Windows.Forms.Form
+    $window.SuspendLayout()
+    $window.AutoScaleDimensions=[Drawing.SizeF]::new(96,96)
+    $window.AutoScaleMode='Dpi'
     $window.Text="设置与诊断 · SynthTag v$Version"
     $window.ClientSize=New-Object Drawing.Size(620,570)
     $window.StartPosition='CenterParent'; $window.FormBorderStyle='FixedDialog'
@@ -871,8 +988,11 @@ function New-SynthTagSettingsWindow([string]$Version,[string]$EngineVersion,[str
     $window.BackColor=[Drawing.Color]::FromArgb(244,246,250)
 
     $root=New-Object Windows.Forms.TableLayoutPanel
-    $root.Dock='Fill'; $root.Padding=New-Object Windows.Forms.Padding(24,18,24,16)
+    $root.Dock='Top'; $root.Height=556
+    $root.MinimumSize=[Drawing.Size]::new(604,0)
+    $root.Padding=New-Object Windows.Forms.Padding(24,18,24,16)
     $root.ColumnCount=1; $root.RowCount=5
+    $null=$root.ColumnStyles.Add([Windows.Forms.ColumnStyle]::new([Windows.Forms.SizeType]::Percent,100))
     foreach ($height in @(62,174,122,112,52)) { $null=$root.RowStyles.Add((New-Object Windows.Forms.RowStyle([Windows.Forms.SizeType]::Absolute,$height))) }
 
     # Header with Brand Logo & Engine Info
@@ -936,9 +1056,13 @@ function New-SynthTagSettingsWindow([string]$Version,[string]$EngineVersion,[str
     $export=New-UiButton '导出诊断压缩包' 172 $true; $export.Height=38; $export.Font=New-Object Drawing.Font('Microsoft YaHei UI',9.5,[Drawing.FontStyle]::Bold); $export.Margin=New-Object Windows.Forms.Padding(0)
     $close=New-UiButton '完成' 92; $close.Height=38; $close.Margin=New-Object Windows.Forms.Padding(0,0,10,0)
     $footer.Controls.Add($export); $footer.Controls.Add($close); $root.Controls.Add($footer,0,4)
-    $window.Controls.Add($root)
+    $viewport=New-Object Windows.Forms.Panel
+    $viewport.Dock='Fill'; $viewport.AutoScroll=$true
+    $viewport.Controls.Add($root); $window.Controls.Add($viewport)
     $window.CancelButton=$close
     $window.ActiveControl=$close
     $close.Add_Click({ param($sender,$eventArgs) $sender.FindForm().Close() })
+    $window.ResumeLayout($true)
+    Fit-UiWindowToScreen $window
     return [pscustomobject]@{ Form=$window; OpenLogs=$open; OpenBackups=$openBackups; OpenRecovery=$openRecovery; Export=$export; UpdateStatus=$updateStatus; CheckUpdate=$checkUpdate; DownloadUpdate=$downloadUpdate }
 }

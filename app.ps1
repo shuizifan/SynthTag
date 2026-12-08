@@ -8,24 +8,27 @@ param([switch]$NoUI)
 $ErrorActionPreference = 'Stop'
 Add-Type -AssemblyName System.Windows.Forms
 Add-Type -AssemblyName System.Drawing
-[System.Windows.Forms.Application]::EnableVisualStyles()
 
-# ---------------- 任务栏身份 ----------------
+# ---------------- 显示缩放与任务栏身份 ----------------
 # 宿主进程是 powershell.exe，若不显式声明 AppUserModelID，
 # 任务栏会沿用 PowerShell 的图标。必须在创建任何窗口之前调用。
 try {
     Add-Type -Namespace SynthTag -Name Native -MemberDefinition @'
+[System.Runtime.InteropServices.DllImport("user32.dll")]
+public static extern bool SetProcessDPIAware();
 [System.Runtime.InteropServices.DllImport("shell32.dll", CharSet = System.Runtime.InteropServices.CharSet.Unicode)]
 public static extern int SetCurrentProcessExplicitAppUserModelID(string AppID);
 
 [System.Runtime.InteropServices.DllImport("user32.dll", CharSet = System.Runtime.InteropServices.CharSet.Auto)]
 public static extern System.IntPtr SendMessage(System.IntPtr hWnd, int Msg, System.IntPtr wParam, System.IntPtr lParam);
 '@ -ErrorAction Stop
+    $null = [SynthTag.Native]::SetProcessDPIAware()
     $null = [SynthTag.Native]::SetCurrentProcessExplicitAppUserModelID('SynthTag.Desktop')
     $script:HasNative = $true
 } catch {
     $script:HasNative = $false   # 无 C# 编译器时降级，不影响功能
 }
+[System.Windows.Forms.Application]::EnableVisualStyles()
 
 # ---------------- 常量 ----------------
 $TAG  = 'contains-synthetic-performer'
@@ -265,18 +268,19 @@ function Add-Paths([string[]]$paths) {
         }
     }
     $list.EndUpdate()
-    $lblStatus.Text = "已加入 $added 个文件，共 $($list.Items.Count) 个。正在检查标签状态…"
     Update-Counts
-    [Windows.Forms.Application]::DoEvents()
     # 加入后立即回读一次，期间自动暂停缩略图并发读取，避免挂载盘按需下载锁争用
     if ($newFiles.Count -gt 0) {
-        Update-TagStatus ($newFiles.ToArray())
+        Update-TagStatus ($newFiles.ToArray()) $issues.Count
+        $lblStatus.Text = "已加入 $added 个 · " + $lblStatus.Text
         if ($hasRemoteOrMounted) {
-            $lblStatus.Text += '（检测到挂载盘或共享目录）'
+            $lblStatus.Text += ' · 共享或挂载盘'
         }
     }
-    elseif ($files.Count -gt 0) { $lblStatus.Text='所选文件已在列表中，无需重复添加。' }
-    else { $lblStatus.Text='没有找到支持的图片或视频文件。' }
+    else {
+        if ($issues.Count) { Set-TaskState 'failed' } else { Set-TaskState 'idle' }
+        $lblStatus.Text=if ($files.Count -gt 0) { '所选文件已在列表中，无需重复添加。' } else { '没有找到可添加的图片或视频文件。' }
+    }
     if ($issues.Count) {
         Write-AppLog -Level WARNING -Message 'Import finished with unreadable or redirected paths' -Data @{ issues=@($issues.ToArray()) }
         $lblStatus.Text += " 有 $($issues.Count) 个路径未导入。"
@@ -296,11 +300,38 @@ function Refresh-FileList {
     finally { $list.ResumeThumbnailLoading() }
 }
 
+function Set-TaskState([string]$State) {
+    $caption,$accent,$color = switch ($State) {
+        'check'   { '检查中';       'info';    [Drawing.Color]::FromArgb(29,78,216) }
+        'running' { '处理中';       'info';    [Drawing.Color]::FromArgb(29,78,216) }
+        'done'    { '全部完成';     'success'; [Drawing.Color]::FromArgb(4,120,87) }
+        'warning' { '完成 · 有警告'; 'warning'; [Drawing.Color]::FromArgb(146,64,14) }
+        'partial' { '部分失败';     'warning'; [Drawing.Color]::FromArgb(146,64,14) }
+        'failed'  { '全部失败';     'error';   [Drawing.Color]::FromArgb(185,28,28) }
+        default   { '等待操作';     'neutral'; [Drawing.Color]::FromArgb(71,85,105) }
+    }
+    $ui.TaskCard.AccentKind=$accent
+    $ui.TaskState.PillBackColor=$color
+    $ui.TaskState.PillBorderColor=$color
+    $ui.TaskState.ForeColor=[Drawing.Color]::White
+    $ui.TaskState.Text=$caption
+    $ui.TaskState.Invalidate()
+}
+
+function Set-TaskResult([int]$Total,[int]$Failures,[int]$Warnings=0) {
+    if ($Failures -ge $Total) { Set-TaskState 'failed' }
+    elseif ($Failures) { Set-TaskState 'partial' }
+    elseif ($Warnings) { Set-TaskState 'warning' }
+    else { Set-TaskState 'done' }
+}
+
 function Get-CheckedFileStates([string[]]$Files) {
     $states = @{}
+    Set-TaskState 'check'
+    $lblStatus.Text = '正在读取标签并检查文件完整性。'
     $bar.Value = 0
     $bar.Maximum = [Math]::Max($Files.Count, 1)
-    $ui.ProgressText.Text = "检查中 0 / $($Files.Count)"
+    $ui.ProgressText.Text = "0 / $($Files.Count)"
     [Windows.Forms.Application]::DoEvents()
     $null = Get-Subjects -Files $Files -OnBatchComplete {
         param($batch, $subjects)
@@ -314,35 +345,36 @@ function Get-CheckedFileStates([string[]]$Files) {
             }
         } finally { $list.EndUpdate() }
         $bar.Value = [Math]::Min($bar.Value + $batch.Count, $bar.Maximum)
-        $ui.ProgressText.Text = "检查中 $($bar.Value) / $($bar.Maximum)"
         [Windows.Forms.Application]::DoEvents()
     }
     return $states
 }
 
-function Update-TagStatus([string[]]$files) {
+function Update-TagStatus([string[]]$files,[int]$ImportIssues=0) {
     # 只读不改: 标出 已打标签 / 未打标签 / 重复 / 文件检查异常
     if ($script:Busy -or $files.Count -eq 0) { return }
     $wasThumbPaused = $list.IsThumbnailLoadingPaused
     $pausedByUs = $false
     if (-not $wasThumbPaused) {
         $pausedByUs = $list.PauseThumbnailLoading()
-        if (-not $pausedByUs) { $lblStatus.Text='缩略图读取尚未停止，请稍后重试。'; return }
+        if (-not $pausedByUs) { Set-TaskState 'failed'; $lblStatus.Text='缩略图读取尚未停止，请稍后重试。'; return }
     }
     $script:Busy = $true; Set-Buttons $false
     try {
-        $null = Get-CheckedFileStates $files
+        $states = Get-CheckedFileStates $files
     } catch {
         Write-AppLog -Level ERROR -Message 'Tag status check failed' -Data $_
-        $lblStatus.Text = "标签状态检查失败: $($_.Exception.Message)"
+        Set-TaskState 'failed'
+        $lblStatus.Text = "标签状态检查失败。$($_.Exception.Message)"
         return
     } finally {
         $script:Busy = $false; Set-Buttons $true
         if ($pausedByUs -and -not $wasThumbPaused) { $list.ResumeThumbnailLoading() }
     }
     Update-Counts
-    $lblStatus.Text = "检查完成。$script:CountSummary"
-    Update-FileDetails
+    $failures=@($states.Values | Where-Object { $_ -eq 'unreadable' }).Count
+    Set-TaskResult ($files.Count + $ImportIssues) ($failures + $ImportIssues)
+    $lblStatus.Text = "已检查 $($files.Count) 个 · 读取异常 $failures · 列表共 $($list.Items.Count) 个"
 }
 
 function Set-ItemStatus([string]$file, [string]$state) {
@@ -500,7 +532,10 @@ function Update-Counts {
 
 $list.Add_SelectedIndexChanged({ Update-FileDetails })
 $ui.CopyDetails.Add_Click({
-    if ($list.SelectedItems.Count -eq 1) { [Windows.Forms.Clipboard]::SetText($ui.DetailTitle.Text+"`r`n"+$ui.DetailBody.Text); $lblStatus.Text='已复制文件路径和处理结果。' }
+    if ($list.SelectedItems.Count -eq 1) {
+        [Windows.Forms.Clipboard]::SetText($ui.DetailTitle.Text+"`r`n"+$ui.DetailBody.Text)
+        $form.Tag.ToolTip.Show('已复制详情',$ui.CopyDetails,0,-23,1300)
+    }
 })
 $bar.Add_ValueChanged({ $ui.ProgressText.Text=if ($script:Busy) { "$($bar.Value) / $($bar.Maximum)" } else { '' } })
 
@@ -668,6 +703,7 @@ $btnClear.Add_Click({
         $script:Items = @{}; $script:FileOutcomes = @{}
         Update-Counts
         $lblStatus.Text = '列表已清空。'
+        Set-TaskState 'idle'
     }
 })
 
@@ -681,6 +717,7 @@ function Set-Buttons([bool]$enabled) {
     $btnScan.Enabled=$enabled -and $hasFiles; $btnRemove.Enabled=$enabled -and $hasFiles
     $btnExport.Enabled=$enabled -and $hasProblems
     $bar.Visible=-not $enabled
+    $ui.ProgressText.Visible=-not $enabled
     if ($enabled) { $ui.ProgressText.Text='' }
 }
 
@@ -735,19 +772,19 @@ function Run-Action([string]$action) {
 
     if (-not $list.PauseThumbnailLoading()) {
         Write-AppLog -Level ERROR -Message 'Could not stop thumbnail reader before batch'
+        Set-TaskState 'failed'
         $lblStatus.Text='缩略图读取尚未停止，请稍后重试。'
         return
     }
     Write-AppLog -Level INFO -Message 'Batch started' -Data @{ action=$action; count=$files.Count; backup=$chkBackup.Checked }
     $script:Busy = $true; Set-Buttons $false
-    $bar.Value = 0; $bar.Maximum = [Math]::Max($files.Count, 1)
-    $lblStatus.Text = '处理中，请稍候…'
-    [Windows.Forms.Application]::DoEvents()
+    $batchError = $null
 
     try {
         if ($action -eq 'scan') { $list.ClearThumbnails() }
         $states = Get-CheckedFileStates $files
         if ($action -ne 'scan') {
+            Set-TaskState 'running'
             $bar.Value = 0
             $lblStatus.Text = '检查完成，正在处理标签…'
         }
@@ -756,7 +793,7 @@ function Run-Action([string]$action) {
             $c = @{ tagged=0; untagged=0; duplicate=0; unreadable=0 }
             foreach ($f in $files) { $c[$states[$f]]++ }
             $bar.Value = $bar.Maximum
-            $lblStatus.Text = "体检完成 — 已打标签 $($c.tagged)，未打标签 $($c.untagged)，重复 $($c.duplicate)，文件检查异常 $($c.unreadable)。可点「开始添加标签」补齐/去重，或导出问题清单。"
+            $lblStatus.Text = "检查 $($files.Count) 个 · 已有标签 $($c.tagged) · 待添加 $($c.untagged) · 重复 $($c.duplicate) · 读取异常 $($c.unreadable)"
         }
         elseif ($action -eq 'add') {
             $counts = @{}
@@ -782,7 +819,7 @@ function Run-Action([string]$action) {
             $nFix  = $(if ($counts.ContainsKey('fixed_duplicate')) { $counts['fixed_duplicate'] } else { 0 })
             $nSkip = $(if ($counts.ContainsKey('skipped')) { $counts['skipped'] } else { 0 })
             $nFail = $(if ($counts.ContainsKey('failed')) { $counts['failed'] } else { 0 })
-            $lblStatus.Text = "添加完成 — 新写入 $nAdd，去重修复 $nFix，已有跳过 $nSkip，失败 $nFail。（已校验媒体内容及写回文件）"
+            $lblStatus.Text = "添加 $nAdd 个 · 去重 $nFix 个 · 已有标签 $nSkip 个 · 失败 $nFail 个"
         }
         elseif ($action -eq 'remove') {
             $counts = @{}
@@ -802,28 +839,31 @@ function Run-Action([string]$action) {
             $nRem  = $(if ($counts.ContainsKey('removed')) { $counts['removed'] } else { 0 })
             $nFail = $(if ($counts.ContainsKey('failed')) { $counts['failed'] } else { 0 })
             $withoutTag = $counts['skipped'] + $counts['untagged']
-            $lblStatus.Text = "移除完成 — 已移除 $nRem，本无标签 $withoutTag，失败 $nFail。"
+            $lblStatus.Text = "移除 $nRem 个 · 本无标签 $withoutTag 个 · 失败 $nFail 个"
         }
     } catch {
-        $errDetail = "处理出错(行 $($_.InvocationInfo.ScriptLineNumber)): $($_.Exception.Message)"
+        $batchError = "处理出错(行 $($_.InvocationInfo.ScriptLineNumber)): $($_.Exception.Message)"
         Write-AppLog -Level ERROR -Message 'Batch exception' -Data $_
         foreach ($f in $files) {
             $k = Get-NormalizedPathKey $f
             if ((Get-ItemState $script:Items[$k]) -in @('pending','untagged','duplicate','tagged')) {
-                $script:LastFileErrors[$k] = $errDetail; Set-ItemStatus $f 'failed'
+                $script:LastFileErrors[$k] = $batchError; Set-ItemStatus $f 'failed'
             }
         }
-        if (-not $NoUI) { [Windows.Forms.MessageBox]::Show($errDetail,'出错','OK','Error') | Out-Null }
-        $lblStatus.Text = $errDetail
+        $lblStatus.Text = $batchError
     } finally {
         $warnings = @($list.Items | Where-Object { (Get-ItemState $_) -eq 'warning' }).Count
         $failures = @($list.Items | Where-Object { (Get-ItemState $_) -in @('failed','unreadable') }).Count
-        if ($warnings) { $lblStatus.Text += " 警告 $warnings。" }
+        if ($warnings) { $lblStatus.Text += " · 警告 $warnings 个" }
+        if ($batchError -and -not $failures) { Set-TaskState 'warning' }
+        else { Set-TaskResult $files.Count $failures $warnings }
         Write-AppLog -Level $(if ($failures) { 'ERROR' } elseif ($warnings) { 'WARNING' } else { 'INFO' }) -Message 'Batch finished' -Data @{ action=$action; summary=$lblStatus.Text; failures=$failures; warnings=$warnings }
         $script:Busy = $false; Set-Buttons $true
         $list.ResumeThumbnailLoading()
         Update-Counts
-        if (($failures -or $warnings) -and -not $NoUI) {
+        if ($batchError -and -not $NoUI) {
+            [Windows.Forms.MessageBox]::Show($form,$batchError,'出错','OK','Error') | Out-Null
+        } elseif (($failures -or $warnings) -and -not $NoUI) {
             [Windows.Forms.MessageBox]::Show("失败/读取异常 $failures 个，警告 $warnings 个。`n选中异常行查看原因；可导出问题清单，或在设置中打包诊断日志。`n如提示恢复副本，请保留该目录。",'处理存在异常','OK','Warning') | Out-Null
         }
         if (-not $script:RuntimeLogHealthy) { $lblStatus.Text += ' 日志无法写入，请查看设置。' }
@@ -1105,5 +1145,6 @@ $form.Add_Shown({
         }
     }
 })
+Set-TaskState 'idle'
 Update-Counts
 if (-not $NoUI) { $null = $form.ShowDialog() }
