@@ -71,7 +71,20 @@ jobs:
               powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -STA -File "tests/$suite.tests.ps1"
           }
 
-      - name: Verify the checked-in executable
+      - name: Build Windows executable from source
+        shell: pwsh
+        timeout-minutes: 8
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          $zig = 'zig-x86_64-windows-0.15.2'
+          $archive = Join-Path $env:RUNNER_TEMP "$zig.zip"
+          curl.exe --fail --silent --show-error --location --retry 2 --output $archive "https://ziglang.org/download/0.15.2/$zig.zip"
+          $expected = '3a0ed1e8799a2f8ce2a6e6290a9ff22e6906f8227865911fb7ddedc3cc14cb0c'
+          if ((Get-FileHash -LiteralPath $archive).Hash -ine $expected) { throw 'Unexpected Zig distribution hash.' }
+          Expand-Archive -LiteralPath $archive -DestinationPath $env:RUNNER_TEMP
+          ./build/package.ps1 -ZigPath (Join-Path $env:RUNNER_TEMP "$zig/zig.exe") -TestPackaging
+
+      - name: Verify the built executable
         id: package
         shell: pwsh
         env:
@@ -116,6 +129,7 @@ jobs:
           name: SynthTag-Windows
           path: SynthTag.exe
           if-no-files-found: error
+          retention-days: 3
 
   publish:
     if: github.event_name == 'push' || inputs.publish

@@ -4,7 +4,7 @@ SynthTag 是 Windows 上的图片和视频元数据标签工具。可一次检�
 
 ## 功能
 
-- 窗口标题显示 **SynthTag（打AI标签） v1.4.4**，浅色简洁界面
+- 窗口标题显示 **SynthTag（打AI标签） v1.4.5**，浅色简洁界面
 - 在本地盘、网盘挂载和共享目录按原文件名原位写回
 - 文件名前显示等比缩略图，后台按可见行加载；损坏或无解码器时显示占位图，不改变标签处理状态
 - 拖入文件或文件夹，递归检查多层子目录
@@ -53,13 +53,13 @@ SynthTag 是 Windows 上的图片和视频元数据标签工具。可一次检�
 
 ## 在线更新
 
-软件启动后会自动检查更新。发现新版时会弹窗，可选择「下载新版」或「稍后」。也可在「设置与诊断」手动检查。检查和下载使用公开渠道，无需 GitHub 账号。[GitHub Releases](https://github.com/shuizifan/SynthTag/releases)
+软件启动后会自动检查更新。发现新版时会打开独立更新窗口，可在同一个窗口里下载、查看校验结果并安装。也可在「设置与诊断」手动检查。检查和下载使用公开渠道，无需 GitHub 账号。[GitHub Releases](https://github.com/shuizifan/SynthTag/releases)
 
-下载并校验通过后，点击「重启并更新」。程序退出后会在原路径替换 EXE，再打开新版，原快捷方式仍可使用。原目录需要有写入权限。若无法完成更新，可从 `%LOCALAPPDATA%\SynthTag\Updates` 找到下载的新版。
+下载并校验通过后，点击「重启并安装」。程序退出后会在原路径替换 EXE，再打开新版，原快捷方式仍可使用。原目录需要有写入权限。若无法完成更新，可从 `%LOCALAPPDATA%\SynthTag\Updates` 找到下载的新版。
 
 从 v1.4.2 或更早的版本首次升级时，关闭旧程序后手动替换原路径的 EXE 一次。之后可从应用内重启并更新。
 
-维护者先在 Windows 运行回归测试并重新打包，将新版 `SynthTag.exe` 与源码一并提交，再在 GitHub Actions 运行 `Verify and publish SynthTag`。默认只验证，打开 `publish` 才发布。也可在版本提交上推送与 `VERSION` 对应的 `vX.Y.Z` 标签。客户端只展示带有 `SynthTag.exe` 和 SHA-256 摘要的较新正式版。
+维护者更新版本后，在 GitHub Actions 运行 `Verify and publish SynthTag`。该流程会从源码构建并校验 EXE，启用 `publish` 后将正式包上传到 Releases。也可在版本提交上推送与 `VERSION` 对应的 `vX.Y.Z` 标签。项目中的本地运行版和构建产物由 Git 忽略。
 
 ## 日志与诊断包
 
@@ -68,24 +68,17 @@ SynthTag 是 Windows 上的图片和视频元数据标签工具。可一次检�
 - 软件中点 **设置 → 打包诊断压缩包**，选择保存位置即可得到 ZIP。ZIP含近30天应用/启动器日志、软件/ExifTool版本、Windows/PowerShell/.NET、架构、语言、时区、磁盘类型/文件系统和 Dokan 安装证据及问题状态。
 - 诊断包不含图片、视频、恢复副本或凭证文件；用户名目录和识别到的敏感字段脱敏。文件名、共享路径可能保留，分享前请确认。
 - 故障恢复副本与日志分开保存于本机 `%LOCALAPPDATA%\SynthTag\Work`；它们可能含原始图片，不随诊断包导出，也不会套用30天日志清理。
-- 单文件组件缓存：`%LOCALAPPDATA%\SynthTag\Cache\1.4.4-<payload SHA256>`，升级不会仅凭包大小复用旧代码。
+- 单文件组件缓存：`%LOCALAPPDATA%\SynthTag\Cache\<应用版本>-<payload SHA256>`，升级不会仅凭包大小复用旧代码。
 
 ## 从源码构建
 
-依赖：[Zig](https://ziglang.org/)（交叉编译启动器）+ Python 3。
+在 Windows 准备 Python 3 和 [Zig](https://ziglang.org/) 0.15.2。也可用 `python -m pip install ziglang==0.15.2` 安装同版本编译器。
 
 ```powershell
-# 1. 编译图标资源
-zig rc build/app.rc build/app.res
-
-# 2. 编译启动器 (任意平台均可交叉编译出 Windows exe)
-zig cc -target x86_64-windows-gnu -O2 -s '-Wl,--subsystem,windows' -o launcher.exe build/launcher.c build/app.res -lbcrypt
-
-# 3. 打包: launcher + 应用脚本 + 版本 + 图标 + exiftool_bin -> 单文件 exe
-python build/make_payload.py launcher.exe SynthTag.exe .
+powershell -NoProfile -ExecutionPolicy Bypass -File build/package.ps1
 ```
 
-如果通过 `python -m pip install ziglang` 安装编译器，将上述 `zig` 替换为 `python -m ziglang`。
+默认生成项目目录下的 `SynthTag.exe`。通过 `-OutputPath` 可将测试包生成到其他位置，通过 `-TestPackaging` 可在打包时运行启动器打包回归。编译中间文件会自动清理。
 
 Windows 回归测试：
 
@@ -99,13 +92,13 @@ powershell -NoProfile -ExecutionPolicy Bypass -STA -File tests/thumbnail-worker.
 powershell -NoProfile -ExecutionPolicy Bypass -STA -File tests/thumbnails.tests.ps1 -StressCache
 zig cc -target x86_64-windows-gnu -O2 -DTEST_CLI '-Wl,--subsystem,console' -o build/launcher_test.exe build/launcher.c -lbcrypt
 python build/test_launcher.py build/launcher_test.exe
-python build/test_packaging.py launcher.exe
+powershell -NoProfile -ExecutionPolicy Bypass -File build/package.ps1 -TestPackaging -OutputPath "$env:TEMP\SynthTag.exe"
 ```
 
 ## 目录结构
 
 ```
-SynthTag.exe        单文件版（launcher + app.ps1 + ExifTool 自解压包）
+SynthTag.exe        本地单文件版，从 Releases 下载或由构建脚本生成
 app.ps1             主程序（PowerShell + WinForms 图形界面）
 ui.ps1              窗口布局、现代控件与设置页
 thumbnail-worker.ps1 独立只读缩略图进程
@@ -119,6 +112,7 @@ exiftool_bin/       内置 ExifTool
 assets/             图标源文件（icon.svg + 多尺寸 ICO）
 build/launcher.c    自解压启动器源码（C）
 build/app.rc        图标资源脚本
+build/package.ps1   Windows 编译与打包入口
 build/make_payload.py  打包脚本
 tests/              Windows PowerShell 回归测试
 ```

@@ -5,6 +5,7 @@ import os
 import struct
 import sys
 import hashlib
+import tempfile
 
 MAGIC = b"AITAGPK1"
 
@@ -47,12 +48,19 @@ def build_payload(src_dir):
 
 def main():
     launcher, out, src = sys.argv[1], sys.argv[2], sys.argv[3]
-    stub = open(launcher, "rb").read()
+    with open(launcher, "rb") as source:
+        stub = source.read()
     payload, entries = build_payload(src)
-    with open(out, "wb") as f:
-        f.write(stub)
-        f.write(payload)
-        f.write(MAGIC + struct.pack("<Q", len(stub)))
+    pending = tempfile.NamedTemporaryFile(dir=os.path.dirname(os.path.abspath(out)), prefix=".synthtag-package-", delete=False)
+    try:
+        with pending:
+            pending.write(stub)
+            pending.write(payload)
+            pending.write(MAGIC + struct.pack("<Q", len(stub)))
+        os.replace(pending.name, out)
+    finally:
+        if os.path.exists(pending.name):
+            os.unlink(pending.name)
     print(f"文件数: {len(entries)}  payload: {len(payload)/1e6:.1f} MB  "
           f"输出: {out} ({(len(stub)+len(payload)+16)/1e6:.1f} MB)")
     print(f"Payload SHA-256: {hashlib.sha256(payload).hexdigest()}")

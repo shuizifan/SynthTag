@@ -940,14 +940,14 @@ function New-SynthTagWindow([string]$Version) {
     }
 }
 
-function New-SynthTagUpdateWindow([string]$CurrentVersion, [string]$AvailableVersion) {
+function New-SynthTagUpdateWindow {
     $window = New-Object Windows.Forms.Form
     $window.SuspendLayout()
     $window.AutoScaleDimensions=[Drawing.SizeF]::new(96,96)
     $window.AutoScaleMode='Dpi'
     $window.Name = 'SynthTagUpdateNotice'
-    $window.Text = 'SynthTag 更新'
-    $window.ClientSize = New-Object Drawing.Size(420,150)
+    $window.Text = 'SynthTag 软件更新'
+    $window.ClientSize = [Drawing.Size]::new(476,230)
     $window.StartPosition = 'CenterParent'
     $window.FormBorderStyle = 'FixedDialog'
     $window.MaximizeBox = $false
@@ -955,24 +955,52 @@ function New-SynthTagUpdateWindow([string]$CurrentVersion, [string]$AvailableVer
     $window.ShowInTaskbar = $false
     $window.BackColor = [Drawing.Color]::FromArgb(244,246,250)
 
-    $title = New-UiLabel "发现新版 v$AvailableVersion" 15.5 $true
+    $root = New-Object Windows.Forms.TableLayoutPanel
+    $root.Dock = 'Top'; $root.Height = 230
+    $root.MinimumSize = [Drawing.Size]::new(402,0)
+    $root.Padding = [Windows.Forms.Padding]::new(24,18,24,16)
+    $root.ColumnCount = 1; $root.RowCount = 6
+    $null = $root.ColumnStyles.Add([Windows.Forms.ColumnStyle]::new([Windows.Forms.SizeType]::Percent,100))
+    foreach ($height in @(42,30,36,14,26,46)) {
+        $null = $root.RowStyles.Add([Windows.Forms.RowStyle]::new([Windows.Forms.SizeType]::Absolute,$height))
+    }
+    $title = New-UiLabel '软件更新' 16.5 $true
+    $versionLabel = New-UiLabel '' 9.5
+    $status = New-UiLabel '' 10
+    $restartNote = New-UiLabel '重启后需重新添加当前列表中的文件。' 9
+    foreach ($label in @($title,$versionLabel,$status,$restartNote)) {
+        $label.Dock = 'Fill'
+        $label.TextAlign = 'MiddleLeft'
+        $label.Margin = [Windows.Forms.Padding]::new(0)
+    }
     $title.ForeColor = [Drawing.Color]::FromArgb(15,23,42)
-    $title.SetBounds(24,18,372,32)
-    $current = New-UiLabel "当前版本 v$CurrentVersion"
-    $current.SetBounds(24,54,372,24)
+    $status.ForeColor = [Drawing.Color]::FromArgb(30,41,59)
+    $restartNote.Visible = $false
+    $progress = New-Object Windows.Forms.ProgressBar
+    $progress.Dock = 'Fill'; $progress.Margin = [Windows.Forms.Padding]::new(0,4,0,2)
+    $progress.Style = 'Marquee'; $progress.MarqueeAnimationSpeed = 0; $progress.Visible = $false
 
-    $download = New-UiButton '下载新版' 110 $true
-    $download.SetBounds(286,94,110,36)
-    $download.DialogResult = 'OK'
-    $later = New-UiButton '稍后' 92
-    $later.SetBounds(184,94,92,36)
-    $later.DialogResult = 'Cancel'
-    $window.Controls.AddRange(@($title,$current,$later,$download))
-    $window.AcceptButton = $download
-    $window.CancelButton = $later
-    $window.ActiveControl = $later
+    $footer = New-Object Windows.Forms.FlowLayoutPanel
+    $footer.Dock = 'Fill'; $footer.Margin = [Windows.Forms.Padding]::new(0)
+    $footer.FlowDirection = 'RightToLeft'; $footer.WrapContents = $false
+    $primary = New-UiButton '检查更新' 136 $true
+    $primary.Margin = [Windows.Forms.Padding]::new(0,6,0,0)
+    $close = New-UiButton '关闭' 96
+    $close.Margin = [Windows.Forms.Padding]::new(0,6,10,0)
+    $close.DialogResult = 'Cancel'
+    $footer.Controls.Add($primary); $footer.Controls.Add($close)
+    $root.Controls.Add($title,0,0); $root.Controls.Add($versionLabel,0,1)
+    $root.Controls.Add($status,0,2); $root.Controls.Add($progress,0,3)
+    $root.Controls.Add($restartNote,0,4); $root.Controls.Add($footer,0,5)
+    $viewport = New-Object Windows.Forms.Panel
+    $viewport.Dock = 'Fill'; $viewport.AutoScroll = $true
+    $viewport.Controls.Add($root); $window.Controls.Add($viewport)
+    $window.AcceptButton = $primary
+    $window.CancelButton = $close
+    $window.ActiveControl = $close
     $window.ResumeLayout($true)
-    return $window
+    Fit-UiWindowToScreen $window
+    return [pscustomobject]@{ Form=$window; VersionLabel=$versionLabel; Status=$status; Progress=$progress; RestartNote=$restartNote; PrimaryAction=$primary; CloseButton=$close }
 }
 
 function New-SynthTagSettingsWindow([string]$Version,[string]$EngineVersion,[string]$LogDirectory,[bool]$Healthy,[string]$LogError) {
@@ -981,19 +1009,19 @@ function New-SynthTagSettingsWindow([string]$Version,[string]$EngineVersion,[str
     $window.AutoScaleDimensions=[Drawing.SizeF]::new(96,96)
     $window.AutoScaleMode='Dpi'
     $window.Text="设置与诊断 · SynthTag v$Version"
-    $window.ClientSize=New-Object Drawing.Size(620,570)
+    $window.ClientSize=New-Object Drawing.Size(620,522)
     $window.StartPosition='CenterParent'; $window.FormBorderStyle='FixedDialog'
     $window.MaximizeBox=$false; $window.MinimizeBox=$false
     $window.Font=New-Object Drawing.Font('Microsoft YaHei UI',9.5)
     $window.BackColor=[Drawing.Color]::FromArgb(244,246,250)
 
     $root=New-Object Windows.Forms.TableLayoutPanel
-    $root.Dock='Top'; $root.Height=556
+    $root.Dock='Top'; $root.Height=508
     $root.MinimumSize=[Drawing.Size]::new(604,0)
     $root.Padding=New-Object Windows.Forms.Padding(24,18,24,16)
     $root.ColumnCount=1; $root.RowCount=5
     $null=$root.ColumnStyles.Add([Windows.Forms.ColumnStyle]::new([Windows.Forms.SizeType]::Percent,100))
-    foreach ($height in @(62,174,122,112,52)) { $null=$root.RowStyles.Add((New-Object Windows.Forms.RowStyle([Windows.Forms.SizeType]::Absolute,$height))) }
+    foreach ($height in @(62,174,74,112,52)) { $null=$root.RowStyles.Add((New-Object Windows.Forms.RowStyle([Windows.Forms.SizeType]::Absolute,$height))) }
 
     # Header with Brand Logo & Engine Info
     $hdr=New-Object Windows.Forms.Panel; $hdr.Dock='Fill'; $hdr.Margin=New-Object Windows.Forms.Padding(0,0,0,10)
@@ -1037,11 +1065,9 @@ function New-SynthTagSettingsWindow([string]$Version,[string]$EngineVersion,[str
     $root.Controls.Add($logs,0,1)
 
     $updates=New-Object SynthTag.ModernCard; $updates.Dock='Fill'; $updates.Margin=New-Object Windows.Forms.Padding(0,0,0,10)
-    $updateStatus=New-UiLabel '' 9.5; $updateStatus.SetBounds(18,12,536,26)
-    $checkUpdate=New-UiButton '检查更新' 116; $checkUpdate.SetBounds(18,49,116,35)
-    $downloadUpdate=New-UiButton '下载新版' 116; $downloadUpdate.SetBounds(144,49,116,35)
-    $downloadUpdate.Enabled=$false
-    $updates.Controls.AddRange(@($updateStatus,$checkUpdate,$downloadUpdate))
+    $updateTitle=New-UiLabel '软件更新' 10.2 $true; $updateTitle.SetBounds(18,21,240,24); $updateTitle.ForeColor=[Drawing.Color]::FromArgb(15,23,42)
+    $checkUpdate=New-UiButton '检查更新' 116; $checkUpdate.SetBounds(438,14,116,35)
+    $updates.Controls.AddRange(@($updateTitle,$checkUpdate))
     $root.Controls.Add($updates,0,2)
 
     # Troubleshooting & Privacy
@@ -1064,5 +1090,5 @@ function New-SynthTagSettingsWindow([string]$Version,[string]$EngineVersion,[str
     $close.Add_Click({ param($sender,$eventArgs) $sender.FindForm().Close() })
     $window.ResumeLayout($true)
     Fit-UiWindowToScreen $window
-    return [pscustomobject]@{ Form=$window; OpenLogs=$open; OpenBackups=$openBackups; OpenRecovery=$openRecovery; Export=$export; UpdateStatus=$updateStatus; CheckUpdate=$checkUpdate; DownloadUpdate=$downloadUpdate }
+    return [pscustomobject]@{ Form=$window; OpenLogs=$open; OpenBackups=$openBackups; OpenRecovery=$openRecovery; Export=$export; CheckUpdate=$checkUpdate }
 }

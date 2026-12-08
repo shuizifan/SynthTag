@@ -96,58 +96,118 @@ try {
     $ScriptDir = Join-Path $fixtureRoot 'update-fixture'
     $null = [IO.Directory]::CreateDirectory($ScriptDir)
     $resultPath = Join-Path $ScriptDir 'result.txt'
+    $downloadMode = Join-Path $ScriptDir 'download-mode.txt'
     [IO.File]::WriteAllText($resultPath,'Available')
+    [IO.File]::WriteAllText($downloadMode,'Fail')
     Set-Content -LiteralPath (Join-Path $ScriptDir 'updater.ps1') -Value @'
 function Get-SynthTagUpdate([string]$CurrentVersion) {
     [pscustomobject]@{ Status = [IO.File]::ReadAllText((Join-Path $PSScriptRoot 'result.txt')); Version = '99.0.0' }
 }
 function Save-SynthTagUpdate($Update,[string]$DestinationDirectory) {
+    Start-Sleep -Milliseconds 350
+    if ([IO.File]::ReadAllText((Join-Path $PSScriptRoot 'download-mode.txt')) -eq 'Fail') { throw 'Simulated download failure.' }
     $null = [IO.Directory]::CreateDirectory($DestinationDirectory)
     $fixture = Join-Path $DestinationDirectory 'download-fixture.txt'
     [IO.File]::WriteAllText($fixture,$Update.Version)
     $fixture
 }
 '@
-    $noticeText = New-Object Collections.Generic.List[string]
+    $script:LauncherPath = Join-Path $fixtureRoot 'shortcut target.exe'
+    $script:UpdateTestStage = 'Dismiss'
+    $script:UpdateTestObserved = @{}
     $noticeDriver = New-Object Windows.Forms.Timer
     $noticeDriver.Interval = 30
     $noticeDriver.Add_Tick({
-        $popup = [Windows.Forms.Application]::OpenForms['SynthTagUpdateNotice']
-        if ($popup) {
-            $noticeText.Add((($popup.Controls | ForEach-Object Text) -join ' '))
-            if ($noticeText.Count -eq 1) { $popup.CancelButton.PerformClick() }
-            else { $popup.AcceptButton.PerformClick() }
-        } elseif ($script:UpdateView -and -not $script:UpdateJob) {
-            $script:UpdateView.Form.Close()
+        $view = $script:UpdateView
+        if (-not $view -or -not $view.Form.Visible) { return }
+        $observed = $script:UpdateTestObserved
+        switch ($script:UpdateTestStage) {
+            'Dismiss' {
+                $observed.Offer = @($view.VersionLabel.Text,$view.PrimaryAction.Text,$view.CloseButton.Text) -join ' '
+                $script:UpdateTestStage = 'Dismissed'
+                $view.CloseButton.PerformClick()
+            }
+            'DownloadOffer' {
+                $observed.DownloadWindow = $view.Form
+                $script:UpdateTestStage = 'Downloading'
+                $view.PrimaryAction.PerformClick()
+            }
+            'Downloading' {
+                if ($script:UpdateJob.Action -eq 'Download' -and $view.Progress.Visible -and -not $view.PrimaryAction.Enabled) {
+                    $observed.Progress = [object]::ReferenceEquals($view.Form,$observed.DownloadWindow)
+                }
+                if (-not $script:UpdateJob -and $view.Status.Text -match '下载或校验失败') {
+                    $observed.Retry = [object]::ReferenceEquals($view.Form,$observed.DownloadWindow) -and $view.PrimaryAction.Text -eq '下载新版'
+                    [IO.File]::WriteAllText($downloadMode,'Ready')
+                    $script:UpdateTestStage = 'Retrying'
+                    $view.PrimaryAction.PerformClick()
+                }
+            }
+            'Retrying' {
+                if (-not $script:UpdateJob -and $script:DownloadedUpdate) {
+                    $observed.Ready = [object]::ReferenceEquals($view.Form,$observed.DownloadWindow) -and
+                        $view.PrimaryAction.Text -eq '重启并安装' -and $view.PrimaryAction.Enabled -and -not $view.Progress.Visible
+                    $observed.NoSettings = -not @([Windows.Forms.Application]::OpenForms | Where-Object Text -match '设置与诊断').Count
+                    $script:UpdateTestStage = 'Downloaded'
+                    $view.CloseButton.PerformClick()
+                }
+            }
+            'ManualCheck' {
+                if (-not $script:UpdateJob) {
+                    $observed.Manual = $view.Status.Text -match '已是最新版本' -and
+                        [object]::ReferenceEquals($view.Form.Owner,$manualSettings)
+                    $script:UpdateTestStage = 'ManualDone'
+                    $view.CloseButton.PerformClick()
+                }
+            }
         }
+    })
+    $noticeDeadline = New-Object Windows.Forms.Timer
+    $noticeDeadline.Interval = 9500
+    $noticeDeadline.Add_Tick({
+        if ($script:UpdateView) { $script:UpdateView.Form.Close() }
     })
     try {
         $script:Busy = $true
         $NoUI = $false
         $noticeDriver.Start()
+        $noticeDeadline.Start()
         $form.Show()
         [Windows.Forms.Application]::DoEvents()
         Wait-UpdateUi { [bool]$script:UpdateOffer } 'The main window did not check for a new version on startup.'
-        Assert ($noticeText.Count -eq 0) 'The update popup interrupted an active file task.'
+        Assert (-not $script:UpdateTestObserved.Offer) 'The update popup interrupted an active file task.'
         $script:Busy = $false
-        Wait-UpdateUi { $noticeText.Count -eq 1 } 'Startup check did not show the update popup when the app became idle.'
-        Assert ($noticeText[0].Contains("v$expectedVersion") -and $noticeText[0].Contains('v99.0.0') -and
-            $noticeText[0].Contains('稍后') -and $noticeText[0].Contains('下载新版')) 'The popup omitted versions or download controls.'
+        Wait-UpdateUi { $script:UpdateTestStage -eq 'Dismissed' } 'Startup check did not show the update popup when the app became idle.'
+        $offerText = $script:UpdateTestObserved.Offer
+        Assert ($offerText.Contains("v$expectedVersion") -and $offerText.Contains('v99.0.0') -and
+            $offerText.Contains('稍后') -and $offerText.Contains('下载新版')) 'The popup omitted versions or download controls.'
         Assert (-not $script:UpdateJob -and -not $script:DownloadedUpdate) 'Choosing later unexpectedly downloaded the release.'
+        Assert ($btnSettings.Text -eq '设置与诊断') 'An update offer relabeled the settings entry.'
 
-        Start-UpdateRequest 'Check'
-        Wait-UpdateUi { -not $script:UpdateJob } 'The manual check did not finish.'
-        Assert ($noticeText.Count -eq 1) 'A manual check displayed the startup popup again.'
-
+        $script:UpdateTestStage = 'DownloadOffer'
         Start-UpdateRequest 'Check' -NotifyOnUpdate
-        Wait-UpdateUi { [bool]$script:DownloadedUpdate } 'Choosing download in the startup popup did not download the offered version.'
-        Assert ($noticeText.Count -eq 2 -and [IO.File]::ReadAllText($script:DownloadedUpdate) -eq '99.0.0') 'The popup did not download the version it displayed.'
+        Wait-UpdateUi { $script:UpdateTestStage -eq 'Downloaded' } 'The startup dialog did not complete retry and download.'
+        Assert $script:UpdateTestObserved.Progress 'Download progress did not remain in the original popup.'
+        Assert $script:UpdateTestObserved.Retry 'A failed download did not offer a retry in the original popup.'
+        Assert $script:UpdateTestObserved.Ready 'The verified package did not expose the restart action in the original popup.'
+        Assert $script:UpdateTestObserved.NoSettings 'Downloading from the startup popup opened settings.'
+        Assert ([IO.File]::ReadAllText($script:DownloadedUpdate) -eq '99.0.0') 'The popup did not download the version it displayed.'
 
         [IO.File]::WriteAllText($resultPath,'Current')
+        $script:UpdateTestStage = 'ManualCheck'
+        $manualSettings = New-SettingsDialog
+        try {
+            $manualSettings.Show($form)
+            $checkForUpdate = Get-ControlTree $manualSettings | Where-Object { $_ -is [Windows.Forms.Button] -and $_.Text -eq '检查更新' }
+            $checkForUpdate.PerformClick()
+            Assert ($script:UpdateTestStage -eq 'ManualDone' -and $script:UpdateTestObserved.Manual) 'The settings entry did not show the check result in an owned update dialog.'
+        } finally { $manualSettings.Dispose() }
+
         Start-UpdateRequest 'Check' -NotifyOnUpdate
         Wait-UpdateUi { -not $script:UpdateJob } 'The current-release check did not finish.'
-        Assert ($noticeText.Count -eq 2 -and -not $script:UpdateOffer) 'An up-to-date installation displayed an update popup.'
+        Assert (-not $script:UpdateView -and -not $script:UpdateOffer -and -not $script:StartupUpdateNoticePending) 'An up-to-date installation queued an update popup.'
     } finally {
+        $noticeDeadline.Dispose()
         $noticeDriver.Dispose()
         $ScriptDir = $realScriptDir
         $NoUI = $true
@@ -436,25 +496,45 @@ function Save-SynthTagUpdate($Update,[string]$DestinationDirectory) {
     }
     $script:LauncherPath = Join-Path $fixtureRoot 'shortcut target.exe'
     $script:DownloadedUpdate = Join-Path $fixtureRoot 'verified update.exe'
+    $script:UpdateStatus = '下载完成并通过校验。点击「重启并安装」完成更新。'
     [IO.File]::WriteAllText($script:DownloadedUpdate,'update fixture')
     $script:UpdateOffer = [pscustomobject]@{ Version = '99.0.0' }
     $script:installHandoff = $null
     function Start-SynthTagUpdateInstaller($Executable,$DownloadedPackage,$CurrentVersion,$Update) {
         $script:installHandoff = @($Executable,$DownloadedPackage,$CurrentVersion,$Update.Version)
     }
-    $settings = New-SettingsDialog
-    try {
-        $settings.Show($form)
-        $restartButton = $script:UpdateView.DownloadUpdate
-        Assert ($restartButton.Enabled -and $restartButton.Text -eq '重启并更新') 'The portable app offers no restart-to-update action.'
+    $restartDriver = New-Object Windows.Forms.Timer
+    $restartDriver.Interval = 40
+    $restartDriver.Add_Tick({
+        $restartDriver.Stop()
+        $view = $script:UpdateView
+        $restartButton = $view.PrimaryAction
+        $script:RestartActionVisible = $restartButton.Enabled -and $restartButton.Text -eq '重启并安装'
+        if ($RenderDirectory) {
+            $render=New-Object Drawing.Bitmap($view.Form.Width,$view.Form.Height)
+            try { $view.Form.DrawToBitmap($render,(New-Object Drawing.Rectangle(0,0,$view.Form.Width,$view.Form.Height))); $render.Save((Join-Path $RenderDirectory 'update.png'),[Drawing.Imaging.ImageFormat]::Png) }
+            finally { $render.Dispose() }
+        }
         $script:Busy = $true
         $restartButton.PerformClick()
-        Assert (-not $script:installHandoff -and -not $form.IsDisposed) 'Restart-to-update interrupted an active file task.'
+        $script:RestartDeferred = -not $script:installHandoff -and -not $form.IsDisposed
         $script:Busy = $false
         $restartButton.PerformClick()
+        if (-not $script:installHandoff) { $view.Form.Close() }
+    })
+    $settingsForRestart = New-SettingsDialog
+    try {
+        $settingsForRestart.Show($form)
+        $restartDriver.Start()
+        Show-UpdateDialog $settingsForRestart
+        Assert $script:RestartActionVisible 'The portable app offers no restart-to-update action.'
+        Assert $script:RestartDeferred 'Restart-to-update interrupted an active file task.'
         Assert (($script:installHandoff -join '|') -eq "$($script:LauncherPath)|$($script:DownloadedUpdate)|$expectedVersion|99.0.0" -and
-            $form.IsDisposed) 'Restart-to-update did not hand off the correct paths and version before closing the app.'
-    } finally { $settings.Dispose() }
+            $settingsForRestart.IsDisposed -and $form.IsDisposed) 'Restart-to-update did not hand off the correct paths and version before closing both windows.'
+    } finally {
+        $restartDriver.Dispose()
+        $settingsForRestart.Dispose()
+    }
     foreach ($factor in @(1.25,1.5,2.0)) { Assert-ScaledMainLayout $factor $expectedVersion }
     Write-Output 'PASS: window resizing, maximizing and simulated display scaling, detail text, batch progress and results, file operations, and online update.'
 } finally {
