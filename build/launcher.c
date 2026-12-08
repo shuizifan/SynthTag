@@ -16,7 +16,7 @@
 #include <wchar.h>
 #include <errno.h>
 
-#define APP_VERSION_TEXT "1.4.2"
+#define APP_VERSION_TEXT "1.4.3"
 #define WIDE_TEXT_INNER(text) L##text
 #define WIDE_TEXT(text) WIDE_TEXT_INNER(text)
 #define APP_VERSION WIDE_TEXT(APP_VERSION_TEXT)
@@ -283,6 +283,7 @@ int WINAPI WinMain(HINSTANCE instance, HINSTANCE previous, LPSTR args, int show)
     DWORD syslen = GetSystemDirectoryW(psexe, PATH_CAP);
     if (!syslen || syslen >= PATH_CAP || wcscat_s(psexe, PATH_CAP, L"\\WindowsPowerShell\\v1.0\\powershell.exe") || !join(script, dest, L"app.ps1")) { rc = 27; goto error; }
     if (swprintf(command, PATH_CAP * 2, L"\"%ls\" -NoProfile -ExecutionPolicy Bypass -STA -WindowStyle Hidden -File \"%ls\"", psexe, script) < 0) { rc = 28; goto error; }
+    if (!SetEnvironmentVariableW(L"SYNTHTAG_LAUNCHER_PATH", self)) { rc = 30; goto error; }
     STARTUPINFOW si = {0}; PROCESS_INFORMATION pi; si.cb = sizeof(si);
     if (!CreateProcessW(psexe, command, NULL, NULL, FALSE, CREATE_NO_WINDOW, NULL, dest, &si, &pi)) {
         log_message("ERROR", "PowerShell creation failed", GetLastError()); rc = 29; goto error;

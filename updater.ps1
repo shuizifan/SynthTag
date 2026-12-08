@@ -1,4 +1,14 @@
 ﻿# Windows PowerShell 5.1 compatible. Set the repository before packaging if the release channel moves.
+param(
+    [int]$WaitForProcessId,
+    [string]$InstalledExecutable,
+    [string]$UpdatePackage,
+    [string]$InstalledVersion,
+    [string]$PackageVersion,
+    [long]$PackageSize,
+    [string]$PackageSha256
+)
+
 function Get-SynthTagReleaseRepository {
     'shuizifan/SynthTag'
 }
@@ -257,5 +267,112 @@ function Save-SynthTagUpdate {
         $destination
     } finally {
         if ([IO.File]::Exists($partialPath)) { [IO.File]::Delete($partialPath) }
+    }
+}
+
+function Start-SynthTagUpdateInstaller {
+    param([string]$Executable, [string]$DownloadedPackage, [string]$CurrentVersion, $Update)
+
+    $executable = [IO.Path]::GetFullPath($Executable)
+    $downloadedPackage = [IO.Path]::GetFullPath($DownloadedPackage)
+    $current = ConvertTo-SynthTagReleaseVersion $CurrentVersion
+    $next = ConvertTo-SynthTagReleaseVersion $Update.Version
+    $size = [long]$Update.Size
+    $hash = [string]$Update.Sha256
+    if ($next -le $current -or $hash -notmatch '\A[0-9a-fA-F]{64}\z' -or $size -lt 128 -or $size -gt 256MB) {
+        throw '更新信息无效，请重新检查更新。'
+    }
+
+    $start = [Diagnostics.ProcessStartInfo]::new()
+    $start.FileName = Join-Path ([Environment]::SystemDirectory) 'WindowsPowerShell\v1.0\powershell.exe'
+    $start.Arguments = ('-NoProfile -ExecutionPolicy Bypass -STA -WindowStyle Hidden -File "{0}" ' +
+        '-WaitForProcessId {1} -InstalledExecutable "{2}" -UpdatePackage "{3}" -InstalledVersion {4} -PackageVersion {5} -PackageSize {6} -PackageSha256 {7}') -f
+        $PSCommandPath, $PID, $executable, $downloadedPackage, $current, $next, $size, $hash
+    $start.UseShellExecute = $false
+    $start.CreateNoWindow = $true
+    $installer = [Diagnostics.Process]::Start($start)
+    $installer.Dispose()
+}
+
+function Open-SynthTagUpdatedExecutable([string]$Path) {
+    $start = [Diagnostics.ProcessStartInfo]::new($Path)
+    $start.WorkingDirectory = [IO.Path]::GetDirectoryName($Path)
+    $start.UseShellExecute = $true
+    $process = [Diagnostics.Process]::Start($start)
+    try {
+        if ($process.WaitForExit(30000) -and $process.ExitCode -ne 0) {
+            throw "新版启动失败（错误码 $($process.ExitCode)）。"
+        }
+    } finally { $process.Dispose() }
+}
+
+function Install-SynthTagUpdate {
+    param([string]$Executable, [string]$DownloadedPackage, [Version]$CurrentVersion, [Version]$NextVersion, [long]$Size, [string]$Sha256)
+
+    if ($NextVersion -le $CurrentVersion -or $Sha256 -notmatch '\A[0-9a-fA-F]{64}\z' -or $Size -lt 128 -or $Size -gt 256MB) {
+        throw '更新信息无效，请重新检查更新。'
+    }
+    $executable = [IO.Path]::GetFullPath($Executable)
+    if ([IO.Path]::GetExtension($executable) -ine '.exe' -or
+        $executable -ieq [IO.Path]::GetFullPath($DownloadedPackage)) {
+        throw '无法确认旧版程序的位置。'
+    }
+    $folder = [IO.Path]::GetDirectoryName($executable)
+    $lockPath = Join-Path $folder '.synthtag-update.lock'
+    $lock = [IO.FileStream]::new($lockPath, [IO.FileMode]::CreateNew, [IO.FileAccess]::ReadWrite,
+        [IO.FileShare]::None, 4096, [IO.FileOptions]::DeleteOnClose)
+    $id = [Guid]::NewGuid().ToString('N')
+    $staged = Join-Path $folder ".SynthTag-$id.update"
+    $backup = Join-Path $folder "SynthTag-previous-$id.exe"
+    $replaced = $false
+    try {
+        $currentFile = [IO.File]::OpenRead($executable)
+        try {
+            if ((Get-SynthTagPackageVersion $currentFile) -ne $CurrentVersion) {
+                throw '原路径上的程序版本已变化。请从原快捷方式重新打开后检查更新。'
+            }
+        } finally { $currentFile.Dispose() }
+
+        [IO.File]::Copy($DownloadedPackage, $staged)
+        $stageFile = [IO.File]::Open($staged, [IO.FileMode]::Open, [IO.FileAccess]::Write, [IO.FileShare]::None)
+        try { $stageFile.Flush($true) } finally { $stageFile.Dispose() }
+        Assert-SynthTagUpdateFile $staged $Size $Sha256 $NextVersion
+        [IO.File]::Replace($staged, $executable, $backup)
+        $replaced = $true
+        Open-SynthTagUpdatedExecutable $executable
+        try { [IO.File]::Delete($backup) } catch { }
+    } catch {
+        $failure = $_
+        if ([IO.File]::Exists($backup)) {
+            try {
+                if (-not [IO.File]::Exists($executable)) { [IO.File]::Move($backup, $executable) }
+                elseif ($replaced) { [IO.File]::Replace($backup, $executable, $staged) }
+            } catch { throw "更新失败，旧版备份保存在以下位置。`n$backup`n$($failure.Exception.Message)`n$($_.Exception.Message)" }
+        }
+        throw $failure
+    } finally {
+        try { [IO.File]::Delete($staged) } catch { }
+        $lock.Dispose()
+    }
+}
+
+if ($WaitForProcessId -gt 0) {
+    $ErrorActionPreference = 'Stop'
+    try {
+        $parent = $null
+        try { $parent = [Diagnostics.Process]::GetProcessById($WaitForProcessId) } catch [ArgumentException] { }
+        if ($parent) {
+            try {
+                if (-not $parent.WaitForExit(30000)) { throw '旧版程序尚未退出，请关闭后重试。' }
+            } finally { $parent.Dispose() }
+        }
+        Install-SynthTagUpdate -Executable $InstalledExecutable -DownloadedPackage $UpdatePackage `
+            -CurrentVersion (ConvertTo-SynthTagReleaseVersion $InstalledVersion) -NextVersion (ConvertTo-SynthTagReleaseVersion $PackageVersion) `
+            -Size $PackageSize -Sha256 $PackageSha256
+    } catch {
+        Add-Type -AssemblyName System.Windows.Forms
+        $message = "无法完成更新。请检查原程序所在目录的写入权限，或关闭旧版后手动替换。`n$($_.Exception.Message)`n`n已下载的新版位于`n$UpdatePackage"
+        [Windows.Forms.MessageBox]::Show($message,'SynthTag 更新失败','OK','Error') | Out-Null
+        exit 1
     }
 }

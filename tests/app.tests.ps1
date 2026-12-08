@@ -18,6 +18,14 @@ function New-FixtureImage([string]$Name) {
 function Assert-CountChip($Control,[int]$Expected,[string]$Message) {
     Assert ($Control.Text -match ('(^|\D)'+$Expected+'(\D|$)')) ($Message+' Actual: '+$Control.Text)
 }
+function Wait-UpdateUi([scriptblock]$Condition,[string]$Message) {
+    $elapsed = [Diagnostics.Stopwatch]::StartNew()
+    while (-not (& $Condition)) {
+        if ($elapsed.Elapsed.TotalSeconds -ge 10) { throw $Message }
+        [Windows.Forms.Application]::DoEvents()
+        Start-Sleep -Milliseconds 20
+    }
+}
 try {
     [Threading.Thread]::CurrentThread.CurrentCulture=New-Object Globalization.CultureInfo('zh-CN')
     [Threading.Thread]::CurrentThread.CurrentUICulture=New-Object Globalization.CultureInfo('zh-CN')
@@ -33,11 +41,67 @@ try {
     }
     Assert ($btnSettings.Enabled -and [bool]$btnSettings.Text) 'Settings entry is unavailable.'
     Assert (-not $list.ShowItemToolTips) 'Long row tooltips must stay disabled so they do not obscure the file list.'
-    # Show briefly so native ListView selection and Visible properties reflect
-    # real WinForms behavior. -NoUI suppresses startup recovery dialogs.
     $form.ShowInTaskbar=$false
-    $form.Show()
-    [Windows.Forms.Application]::DoEvents()
+    $realScriptDir = $ScriptDir
+    $ScriptDir = Join-Path $fixtureRoot 'update-fixture'
+    $null = [IO.Directory]::CreateDirectory($ScriptDir)
+    $resultPath = Join-Path $ScriptDir 'result.txt'
+    [IO.File]::WriteAllText($resultPath,'Available')
+    Set-Content -LiteralPath (Join-Path $ScriptDir 'updater.ps1') -Value @'
+function Get-SynthTagUpdate([string]$CurrentVersion) {
+    [pscustomobject]@{ Status = [IO.File]::ReadAllText((Join-Path $PSScriptRoot 'result.txt')); Version = '99.0.0' }
+}
+function Save-SynthTagUpdate($Update,[string]$DestinationDirectory) {
+    $null = [IO.Directory]::CreateDirectory($DestinationDirectory)
+    $fixture = Join-Path $DestinationDirectory 'download-fixture.txt'
+    [IO.File]::WriteAllText($fixture,$Update.Version)
+    $fixture
+}
+'@
+    $noticeText = New-Object Collections.Generic.List[string]
+    $noticeDriver = New-Object Windows.Forms.Timer
+    $noticeDriver.Interval = 30
+    $noticeDriver.Add_Tick({
+        $popup = [Windows.Forms.Application]::OpenForms['SynthTagUpdateNotice']
+        if ($popup) {
+            $noticeText.Add((($popup.Controls | ForEach-Object Text) -join ' '))
+            if ($noticeText.Count -eq 1) { $popup.CancelButton.PerformClick() }
+            else { $popup.AcceptButton.PerformClick() }
+        } elseif ($script:UpdateView -and -not $script:UpdateJob) {
+            $script:UpdateView.Form.Close()
+        }
+    })
+    try {
+        $script:Busy = $true
+        $NoUI = $false
+        $noticeDriver.Start()
+        $form.Show()
+        [Windows.Forms.Application]::DoEvents()
+        Wait-UpdateUi { [bool]$script:UpdateOffer } 'The main window did not check for a new version on startup.'
+        Assert ($noticeText.Count -eq 0) 'The update popup interrupted an active file task.'
+        $script:Busy = $false
+        Wait-UpdateUi { $noticeText.Count -eq 1 } 'Startup check did not show the update popup when the app became idle.'
+        Assert ($noticeText[0].Contains("v$expectedVersion") -and $noticeText[0].Contains('v99.0.0') -and
+            $noticeText[0].Contains('稍后') -and $noticeText[0].Contains('下载新版')) 'The popup omitted versions or download controls.'
+        Assert (-not $script:UpdateJob -and -not $script:DownloadedUpdate) 'Choosing later unexpectedly downloaded the release.'
+
+        Start-UpdateRequest 'Check'
+        Wait-UpdateUi { -not $script:UpdateJob } 'The manual check did not finish.'
+        Assert ($noticeText.Count -eq 1) 'A manual check displayed the startup popup again.'
+
+        Start-UpdateRequest 'Check' -NotifyOnUpdate
+        Wait-UpdateUi { [bool]$script:DownloadedUpdate } 'Choosing download in the startup popup did not download the offered version.'
+        Assert ($noticeText.Count -eq 2 -and [IO.File]::ReadAllText($script:DownloadedUpdate) -eq '99.0.0') 'The popup did not download the version it displayed.'
+
+        [IO.File]::WriteAllText($resultPath,'Current')
+        Start-UpdateRequest 'Check' -NotifyOnUpdate
+        Wait-UpdateUi { -not $script:UpdateJob } 'The current-release check did not finish.'
+        Assert ($noticeText.Count -eq 2 -and -not $script:UpdateOffer) 'An up-to-date installation displayed an update popup.'
+    } finally {
+        $noticeDriver.Dispose()
+        $ScriptDir = $realScriptDir
+        $NoUI = $true
+    }
     $normalSize=$form.Size
     $form.Size=$form.MinimumSize
     $form.PerformLayout(); [Windows.Forms.Application]::DoEvents()
@@ -259,7 +323,28 @@ try {
         try { $form.DrawToBitmap($render,(New-Object Drawing.Rectangle(0,0,$form.Width,$form.Height))); $render.Save((Join-Path $RenderDirectory 'empty.png'),[Drawing.Imaging.ImageFormat]::Png) }
         finally { $render.Dispose() }
     }
-    Write-Output 'PASS: current-version Chinese UI, empty state, mixed input, counts, error details, explicit state, busy guards, add/remove/re-add, append, exact backups, settings and rendering.'
+    $script:LauncherPath = Join-Path $fixtureRoot 'shortcut target.exe'
+    $script:DownloadedUpdate = Join-Path $fixtureRoot 'verified update.exe'
+    [IO.File]::WriteAllText($script:DownloadedUpdate,'update fixture')
+    $script:UpdateOffer = [pscustomobject]@{ Version = '99.0.0' }
+    $script:installHandoff = $null
+    function Start-SynthTagUpdateInstaller($Executable,$DownloadedPackage,$CurrentVersion,$Update) {
+        $script:installHandoff = @($Executable,$DownloadedPackage,$CurrentVersion,$Update.Version)
+    }
+    $settings = New-SettingsDialog
+    try {
+        $settings.Show($form)
+        $restartButton = $script:UpdateView.DownloadUpdate
+        Assert ($restartButton.Enabled -and $restartButton.Text -eq '重启并更新') 'The portable app offers no restart-to-update action.'
+        $script:Busy = $true
+        $restartButton.PerformClick()
+        Assert (-not $script:installHandoff -and -not $form.IsDisposed) 'Restart-to-update interrupted an active file task.'
+        $script:Busy = $false
+        $restartButton.PerformClick()
+        Assert (($script:installHandoff -join '|') -eq "$($script:LauncherPath)|$($script:DownloadedUpdate)|$expectedVersion|99.0.0" -and
+            $form.IsDisposed) 'Restart-to-update did not hand off the correct paths and version before closing the app.'
+    } finally { $settings.Dispose() }
+    Write-Output 'PASS: current-version Chinese UI, file operations, batch progress, startup update popup and restart-to-update.'
 } finally {
     [Threading.Thread]::CurrentThread.CurrentCulture=$oldCulture
     [Threading.Thread]::CurrentThread.CurrentUICulture=$oldUICulture

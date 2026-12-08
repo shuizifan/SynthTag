@@ -60,6 +60,7 @@ $PROBLEM = @('untagged','duplicate','unreadable','failed','warning')
 
 # 独立的日志与安全文件处理模块（单文件版也随包解压）
 . (Join-Path $ScriptDir 'metadata.ps1')
+. (Join-Path $ScriptDir 'updater.ps1')
 
 # ---------------- 界面 ----------------
 . (Join-Path $ScriptDir 'ui.ps1')
@@ -869,6 +870,9 @@ $script:UpdateOffer = $null
 $script:DownloadedUpdate = ''
 $script:UpdateStatus = '启动时自动检查更新。'
 $script:UpdateView = $null
+$script:StartupUpdateNoticePending = $false
+$script:LauncherPath = $env:SYNTHTAG_LAUNCHER_PATH
+[Environment]::SetEnvironmentVariable('SYNTHTAG_LAUNCHER_PATH', $null)
 $updateTimer = New-Object Windows.Forms.Timer
 $updateTimer.Interval = 200
 
@@ -878,12 +882,13 @@ function Update-VersionControls {
         $view.UpdateStatus.Text = $script:UpdateStatus
         $view.CheckUpdate.Enabled = -not $script:UpdateJob
         $view.DownloadUpdate.Enabled = (-not $script:UpdateJob) -and [bool]$script:UpdateOffer
-        $view.DownloadUpdate.Text = if ($script:DownloadedUpdate) { '打开新版' } else { '下载新版' }
+        $view.DownloadUpdate.Text = if (-not $script:DownloadedUpdate) { '下载新版' }
+            elseif ($script:LauncherPath) { '重启并更新' } else { '打开新版' }
     }
     $btnSettings.Text = if ($script:UpdateOffer) { '发现新版本' } else { '设置与诊断' }
 }
 
-function Start-UpdateRequest([ValidateSet('Check','Download')][string]$Action) {
+function Start-UpdateRequest([ValidateSet('Check','Download')][string]$Action, [switch]$NotifyOnUpdate) {
     if ($script:UpdateJob) { return }
     $pipeline = [PowerShell]::Create()
     try {
@@ -896,7 +901,12 @@ function Start-UpdateRequest([ValidateSet('Check','Download')][string]$Action) {
             $destination = Join-Path (Get-SynthTagAppRoot) 'Updates'
             $null = $pipeline.AddScript('$ErrorActionPreference = "Stop"; . $args[0]; Save-SynthTagUpdate -Update $args[1] -DestinationDirectory $args[2]').AddArgument($module).AddArgument($script:UpdateOffer).AddArgument($destination)
         }
-        $script:UpdateJob = @{ Pipeline = $pipeline; Pending = $pipeline.BeginInvoke(); Action = $Action }
+        $script:UpdateJob = @{
+            Pipeline = $pipeline
+            Pending = $pipeline.BeginInvoke()
+            Action = $Action
+            NotifyOnUpdate = $NotifyOnUpdate.IsPresent
+        }
         $updateTimer.Start()
     } catch {
         $pipeline.Dispose()
@@ -906,17 +916,15 @@ function Start-UpdateRequest([ValidateSet('Check','Download')][string]$Action) {
     Update-VersionControls
 }
 
-$updateTimer.Add_Tick({
-    $job = $script:UpdateJob
-    if (-not $job -or -not $job.Pending.IsCompleted) { return }
-    $updateTimer.Stop()
+function Complete-UpdateRequest($job) {
     $script:UpdateJob = $null
     try {
         $result = $job.Pipeline.EndInvoke($job.Pending)
         if ($job.Pipeline.HadErrors -or $result.Count -ne 1) { throw '更新服务返回了无效的结果。' }
         if ($job.Action -eq 'Download') {
             $script:DownloadedUpdate = [string]$result[0]
-            $script:UpdateStatus = "新版已通过校验。$([IO.Path]::GetFileName($script:DownloadedUpdate))"
+            $script:UpdateStatus = if ($script:LauncherPath) { '新版已通过校验，可重启并更新。' }
+                else { "新版已通过校验。$([IO.Path]::GetFileName($script:DownloadedUpdate))" }
         } else {
             $offer = $result[0]
             switch ($offer.Status) {
@@ -926,6 +934,7 @@ $updateTimer.Add_Tick({
                     }
                     $script:UpdateOffer = $offer
                     $script:UpdateStatus = "发现新版 v$($offer.Version) · 当前 v$AppVersion"
+                    if ($job.NotifyOnUpdate) { $script:StartupUpdateNoticePending = $true }
                 }
                 'Current' {
                     $script:UpdateOffer = $null
@@ -953,6 +962,32 @@ $updateTimer.Add_Tick({
         $job.Pipeline.Dispose()
         Update-VersionControls
     }
+}
+
+function Show-StartupUpdateNotice {
+    $notice = New-SynthTagUpdateWindow -CurrentVersion $AppVersion -AvailableVersion $script:UpdateOffer.Version
+    try {
+        $notice.Icon = $form.Icon
+        $choice = $notice.ShowDialog($form)
+    } finally { $notice.Dispose() }
+    if ($choice -eq 'OK') {
+        Start-UpdateRequest 'Download'
+        Show-Settings
+    }
+}
+
+$updateTimer.Add_Tick({
+    $job = $script:UpdateJob
+    if ($job) {
+        if (-not $job.Pending.IsCompleted) { return }
+        Complete-UpdateRequest $job
+    }
+    if ($script:StartupUpdateNoticePending -and $script:UpdateOffer -and
+        ($script:Busy -or $script:UpdateView -or $form.WindowState -eq 'Minimized')) { return }
+    $updateTimer.Stop()
+    if (-not $script:StartupUpdateNoticePending) { return }
+    $script:StartupUpdateNoticePending = $false
+    if ($script:UpdateOffer) { Show-StartupUpdateNotice }
 })
 
 $form.Add_Disposed({
@@ -972,7 +1007,27 @@ function New-SettingsDialog {
     $settings.Add_Disposed({ $script:UpdateView = $null })
     $view.CheckUpdate.Add_Click({ Start-UpdateRequest 'Check' })
     $view.DownloadUpdate.Add_Click({
+        param($sender,$eventArgs)
         if ($script:DownloadedUpdate -and [IO.File]::Exists($script:DownloadedUpdate)) {
+            if ($script:LauncherPath) {
+                if ($script:Busy) {
+                    $script:UpdateStatus = '文件处理中，请在处理完成后重启并更新。'
+                    Update-VersionControls
+                    return
+                }
+                if ($list.Items.Count -gt 0 -and [Windows.Forms.MessageBox]::Show($sender.FindForm(),
+                    '重启后需要重新添加列表中的文件。现在重启并更新吗？','重启并更新','YesNo','Question','Button2') -ne 'Yes') { return }
+                try {
+                    Start-SynthTagUpdateInstaller -Executable $script:LauncherPath -DownloadedPackage $script:DownloadedUpdate `
+                        -CurrentVersion $AppVersion -Update $script:UpdateOffer
+                } catch {
+                    $null = [Windows.Forms.MessageBox]::Show($sender.FindForm(),$_.Exception.Message,'无法开始更新','OK','Error')
+                    return
+                }
+                $sender.FindForm().Close()
+                $form.Close()
+                return
+            }
             try {
                 if ((Get-SafeFileHash $script:DownloadedUpdate) -ne $script:UpdateOffer.Sha256) {
                     $script:DownloadedUpdate = ''
@@ -1039,7 +1094,7 @@ $form.Add_FormClosing({
 })
 $form.Add_Shown({
     if ($NoUI) { return }
-    Start-UpdateRequest 'Check'
+    Start-UpdateRequest 'Check' -NotifyOnUpdate
     if (-not $script:RuntimeLogHealthy) { $lblStatus.Text='日志无法写入，请在设置中查看原因。' }
     $workRoot = Join-Path (Get-SynthTagAppRoot) 'Work'
     if ([IO.Directory]::Exists($workRoot)) {

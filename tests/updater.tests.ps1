@@ -201,6 +201,44 @@ try {
     Assert-Throws { Save-SynthTagUpdate $badPackage $failureDirectory } 'Rejects a verified binary packed with a different version.'
     Assert-True (@(Get-ChildItem -LiteralPath $failureDirectory -Force).Count -eq 0) 'Leaves neither an executable nor a partial file after failures.'
 
+    $portableDirectory = Join-Path $testRoot 'portable app'
+    $null = [IO.Directory]::CreateDirectory($portableDirectory)
+    $portableExe = Join-Path $portableDirectory 'original shortcut target.exe'
+    $oldPackage = New-TestPackage '1.9.9'
+    $oldDigest = Get-BytesSha256 $oldPackage
+    $install = @{ Executable = $portableExe; DownloadedPackage = $saved; CurrentVersion = [version]'1.9.9'
+        NextVersion = [version]'1.10.2'; Size = $testPackage.Length; Sha256 = $digest }
+    [IO.File]::WriteAllBytes($portableExe,$oldPackage)
+    $script:attemptedRestart = $null
+    $script:failRestart = $false
+    function Open-SynthTagUpdatedExecutable([string]$Path) {
+        $script:attemptedRestart = $Path
+        Assert-SynthTagUpdateFile $Path $install.Size $install.Sha256 $install.NextVersion
+        if ($script:failRestart) { throw 'Simulated launcher failure' }
+    }
+
+    $changedDownload = Join-Path $testRoot 'changed.exe'
+    [IO.File]::WriteAllBytes($changedDownload,$tampered)
+    $install.DownloadedPackage = $changedDownload
+    Assert-Throws { Install-SynthTagUpdate @install } 'A changed download cannot replace the installed executable.' 'SHA-256'
+    Assert-True ((Get-FileHash -LiteralPath $portableExe).Hash -eq $oldDigest -and -not $script:attemptedRestart) 'The existing executable was changed or restarted after a bad download.'
+    $install.DownloadedPackage = $saved
+
+    $sharingLock = [IO.File]::Open($portableExe, [IO.FileMode]::Open, [IO.FileAccess]::Read, [IO.FileShare]::Read)
+    try { Assert-Throws { Install-SynthTagUpdate @install } 'The installer must not bypass a lock on the target.' }
+    finally { $sharingLock.Dispose() }
+    Assert-True ((Get-FileHash -LiteralPath $portableExe).Hash -eq $oldDigest) 'An update under a file lock changed the original.'
+
+    $script:failRestart = $true
+    Assert-Throws { Install-SynthTagUpdate @install } 'The launcher failure must be reported.' 'Simulated launcher failure'
+    Assert-True ((Get-FileHash -LiteralPath $portableExe).Hash -eq $oldDigest) 'A failed restart did not restore the original executable bytes.'
+
+    $script:failRestart = $false
+    Install-SynthTagUpdate @install
+    Assert-True ($script:attemptedRestart -eq $portableExe -and (Get-FileHash -LiteralPath $portableExe).Hash -eq $digest) 'A successful update restarts the verified executable at the original shortcut path.'
+    Assert-Throws { Install-SynthTagUpdate @install } 'An already replaced executable invalidates the previous update request.'
+    Assert-True (@(Get-ChildItem -LiteralPath $portableDirectory -Force).Count -eq 1) 'Update left staging, lock or backup files beside the program.'
+
     'Updater tests passed.'
 } finally {
     if ($null -ne $script:updateHandler) { $script:updateHandler.Dispose() }

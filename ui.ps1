@@ -830,6 +830,37 @@ function New-SynthTagWindow([string]$Version) {
     }
 }
 
+function New-SynthTagUpdateWindow([string]$CurrentVersion, [string]$AvailableVersion) {
+    $window = New-Object Windows.Forms.Form
+    $window.Name = 'SynthTagUpdateNotice'
+    $window.Text = 'SynthTag 更新'
+    $window.ClientSize = New-Object Drawing.Size(420,150)
+    $window.StartPosition = 'CenterParent'
+    $window.FormBorderStyle = 'FixedDialog'
+    $window.MaximizeBox = $false
+    $window.MinimizeBox = $false
+    $window.ShowInTaskbar = $false
+    $window.BackColor = [Drawing.Color]::FromArgb(244,246,250)
+
+    $title = New-UiLabel "发现新版 v$AvailableVersion" 15.5 $true
+    $title.ForeColor = [Drawing.Color]::FromArgb(15,23,42)
+    $title.SetBounds(24,18,372,32)
+    $current = New-UiLabel "当前版本 v$CurrentVersion"
+    $current.SetBounds(24,54,372,24)
+
+    $download = New-UiButton '下载新版' 110 $true
+    $download.SetBounds(286,94,110,36)
+    $download.DialogResult = 'OK'
+    $later = New-UiButton '稍后' 92
+    $later.SetBounds(184,94,92,36)
+    $later.DialogResult = 'Cancel'
+    $window.Controls.AddRange(@($title,$current,$later,$download))
+    $window.AcceptButton = $download
+    $window.CancelButton = $later
+    $window.ActiveControl = $later
+    return $window
+}
+
 function New-SynthTagSettingsWindow([string]$Version,[string]$EngineVersion,[string]$LogDirectory,[bool]$Healthy,[string]$LogError) {
     $window=New-Object Windows.Forms.Form
     $window.Text="设置与诊断 · SynthTag v$Version"
